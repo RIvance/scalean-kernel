@@ -1,6 +1,6 @@
 package scalean.kernel.term
 
-import scalean.util.Memo
+import scalean.util.{Memo, MemoSet}
 
 /** Substitution, abstraction and the traversals they are built from. */
 private[term] object Binding {
@@ -74,14 +74,14 @@ private[term] object Binding {
    * nodes of the DAG, not by its paths.
    */
   def collect[A](term: Expr)(select: (Expr, Int) => Search[A]): Vector[A] = {
-    val searched = Memo[NodeAtDepth, Unit]()
+    val searched = MemoSet[NodeAtDepth]()
 
     def visit(subterm: Expr, depth: Int, found: Vector[A]): Vector[A] = {
       val node = nodeAt(subterm, depth)
       if searched.contains(node) then {
         found
       } else {
-        searched.remember(node, ())
+        searched.add(node)
         select(subterm, depth) match {
           case Search.Found(value) => found :+ value
           case Search.Skip => found

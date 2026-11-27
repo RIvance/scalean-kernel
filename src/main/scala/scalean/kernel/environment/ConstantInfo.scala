@@ -109,47 +109,26 @@ enum ConstantInfo {
     isUnsafe: Boolean
   )
 
-  def constantVal: ConstantVal = this match {
-    case Axiom(value, _) => value
-    case Definition(value, _, _, _, _) => value
-    case Theorem(value, _, _) => value
-    case Opaque(value, _, _, _) => value
-    case Quotient(value, _) => value
-    case Inductive(value, _, _, _, _, _, _, _, _) => value
-    case Constructor(value, _, _, _, _, _) => value
-    case Recursor(value, _, _, _, _, _, _, _, _) => value
-  }
+  /** The name, universe parameters and type, which every case carries as its first field. */
+  def value: ConstantVal
 
-  def name: Name = constantVal.name
-  def levelParams: List[Name] = constantVal.levelParams
-  def tpe: Expr = constantVal.tpe
+  def name: Name = value.name
+  def levelParams: List[Name] = value.levelParams
+  def tpe: Expr = value.tpe
 
   /** Whether only unsafe declarations may use the constant. */
   def requiresUnsafeMode: Boolean = this match {
-    case Axiom(_, unsafe) => unsafe
-    case Definition(_, _, _, safety, _) => safety == DefinitionSafety.Unsafe
-    case Theorem(_, _, _) | Quotient(_, _) => false
-    case Opaque(_, _, unsafe, _) => unsafe
-    case Inductive(_, _, _, _, _, _, _, unsafe, _) => unsafe
-    case Constructor(_, _, _, _, _, unsafe) => unsafe
-    case Recursor(_, _, _, _, _, _, _, _, unsafe) => unsafe
+    case axiom: Axiom => axiom.isUnsafe
+    case definition: Definition => definition.safety == DefinitionSafety.Unsafe
+    case _: Theorem | _: Quotient => false
+    case opaque: Opaque => opaque.isUnsafe
+    case inductive: Inductive => inductive.isUnsafe
+    case constructor: Constructor => constructor.isUnsafe
+    case recursor: Recursor => recursor.isUnsafe
   }
 
-  def kindName: String = this match {
-    case Axiom(_, _) => "axiom"
-    case Definition(_, _, _, _, _) => "definition"
-    case Theorem(_, _, _) => "theorem"
-    case Opaque(_, _, _, _) => "opaque constant"
-    case Quotient(_, _) => "quotient constant"
-    case Inductive(_, _, _, _, _, _, _, _, _) => "inductive type"
-    case Constructor(_, _, _, _, _, _) => "constructor"
-    case Recursor(_, _, _, _, _, _, _, _, _) => "recursor"
-  }
-
-  /** The type with the universe parameters replaced by `levels`; the caller checks the arity. */
-  def instantiateType(levels: List[Level]): Expr = {
-    if levels.isEmpty then tpe else tpe.instantiateLevelParams(LevelSubstitution.of(levelParams, levels))
-  }
+  /** The type with the universe parameters replaced by `levels`, one for each parameter. */
+  def instantiateType(levels: List[Level]): Expr = tpe.instantiateLevelParams(LevelSubstitution.of(levelParams, levels))
 }
 
 object ConstantInfo {

@@ -62,7 +62,7 @@ configuration.
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `scalean.util` | `Result`, `Memo`, `Duplicates` | — |
+| `scalean.util` | `Result`, `Memo`, `MemoSet`, `Duplicates` | — |
 | `scalean.kernel.term` | Names, natural numbers, levels, literals, terms and their operations | `util` |
 | `scalean.kernel.environment` | Constants, declarations, the environment | `kernel.term` |
 | `scalean.kernel.contract` | What every kernel operation shares: `Admission`, `Admissibility`, `KernelError`, `KernelConfig`, `KernelScope` | `kernel.environment`, `kernel.term`, `util` |

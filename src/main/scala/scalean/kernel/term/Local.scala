@@ -13,7 +13,7 @@ final case class LocalId(value: Long)
  * created when checking goes under a binder; they are equal iff their ids are, and an id is
  * never reused for a different type or value.
  */
-final case class Local(id: LocalId, name: Name, tpe: Expr, value: Option[Expr], info: BinderInfo) {
+final case class Local private[term] (id: LocalId, name: Name, tpe: Expr, value: Option[Expr], info: BinderInfo) {
   def toExpr: Expr = Expr.FVar(this)
 
   override def equals(other: Any): Boolean = other match {

@@ -21,8 +21,7 @@ final class Environment private (constants: Map[Name, ConstantInfo], val isQuoti
     )
   }
 
-  def add(constant: ConstantInfo): Environment =
-    new Environment(constants.updated(constant.name, constant), isQuotientDeclared)
+  def add(constant: ConstantInfo): Environment = addAll(List(constant))
 
   def withQuotientDeclared: Environment = new Environment(constants, isQuotientDeclared = true)
 

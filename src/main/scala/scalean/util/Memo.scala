@@ -28,6 +28,24 @@ final class Memo[K, V] {
 
   def contains(key: K): Boolean = entries.contains(key)
 
-  /** Remembers a value established outside `apply`; it must be the function's value for `key`. */
-  def remember(key: K, value: V): Unit = entries.update(key, value)
+  /**
+   * Remembers a value established outside `apply`; it must be the function's value for `key`. An
+   * existing entry is kept.
+   */
+  def remember(key: K, value: V): Unit = {
+    entries.getOrElseUpdate(key, value)
+    ()
+  }
+}
+
+/**
+ * The facts one computation has established: keys for which a deterministic property holds. Like
+ * a memo table, a set belongs to one computation and is discarded with it.
+ */
+final class MemoSet[K] {
+  private val members = mutable.HashSet.empty[K]
+
+  def contains(key: K): Boolean = members.contains(key)
+
+  def add(key: K): Unit = members.add(key): Unit
 }

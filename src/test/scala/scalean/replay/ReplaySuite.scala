@@ -111,7 +111,7 @@ final class ReplaySuite extends FunSuite {
     val quotients = Quotient.constants.map(SourceDeclaration.Constant(_))
     assert(replay((Vector(header, natBlock, eqBlock) ++ quotients)*).isOk)
     val wrong =
-      ConstantInfo.Quotient(Quotient.constants.head.constantVal.copy(levelParams = Nil), Quotient.constants.head.kind)
+      ConstantInfo.Quotient(Quotient.constants.head.value.copy(levelParams = Nil), Quotient.constants.head.kind)
     replay(header, natBlock, eqBlock, SourceDeclaration.Constant(wrong)) match {
       case Result.Err(ReplayError.NonCanonicalQuotient(constant)) => assertEquals(constant, wrong.name)
       case other => fail(s"unexpected outcome $other")

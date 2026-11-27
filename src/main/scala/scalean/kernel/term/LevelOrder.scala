@@ -77,10 +77,12 @@ object LevelOrder {
   private def substitute(level: Level, parameter: Name, replacement: Level): Level = level match {
     case Level.Param(name) => if name == parameter then replacement else level
     case Level.Succ(predecessor) => Level.Succ(substitute(predecessor, parameter, replacement))
-    case Level.Max(left, right) =>
+    case Level.Max(left, right) => {
       Level.Max(substitute(left, parameter, replacement), substitute(right, parameter, replacement))
-    case Level.IMax(left, right) =>
+    }
+    case Level.IMax(left, right) => {
       Level.IMax(substitute(left, parameter, replacement), substitute(right, parameter, replacement))
+    }
     case Level.Zero => level
   }
 

@@ -51,15 +51,23 @@ enum Level {
   }
 
   /** The parameters occurring in the level, in order of first occurrence. */
-  def parameters: List[Name] = this match {
+  def parameters: List[Name] = occurrences.distinct
+
+  private def occurrences: List[Name] = this match {
     case Level.Zero => Nil
     case Level.Param(name) => List(name)
-    case Level.Succ(predecessor) => predecessor.parameters
-    case Level.Max(left, right) => (left.parameters ++ right.parameters).distinct
-    case Level.IMax(left, right) => (left.parameters ++ right.parameters).distinct
+    case Level.Succ(predecessor) => predecessor.occurrences
+    case Level.Max(left, right) => left.occurrences ++ right.occurrences
+    case Level.IMax(left, right) => left.occurrences ++ right.occurrences
   }
 
-  def hasParameters: Boolean = parameters.nonEmpty
+  def hasParameters: Boolean = this match {
+    case Level.Zero => false
+    case Level.Param(_) => true
+    case Level.Succ(predecessor) => predecessor.hasParameters
+    case Level.Max(left, right) => left.hasParameters || right.hasParameters
+    case Level.IMax(left, right) => left.hasParameters || right.hasParameters
+  }
 
   /**
    * Substitutes parameters, rebuilding changed nodes with the simplifying constructors and keeping

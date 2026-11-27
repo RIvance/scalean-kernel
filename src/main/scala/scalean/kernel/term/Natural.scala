@@ -15,8 +15,9 @@ object Natural {
   def fromLong(value: Long): Option[Natural] = from(BigInt(value))
 
   /** A natural number written as decimal digits without a sign. */
+  /** A numeral of ASCII decimal digits. */
   def fromDecimal(text: String): Option[Natural] = {
-    Option.when(text.nonEmpty && text.forall(Character.isDigit))(BigInt(text))
+    Option.when(text.nonEmpty && text.forall(digit => digit >= '0' && digit <= '9'))(BigInt(text))
   }
 
   extension (number: Natural) {

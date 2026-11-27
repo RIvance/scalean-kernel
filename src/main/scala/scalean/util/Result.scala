@@ -20,21 +20,6 @@ enum Result[+T, +E] {
     case Result.Ok(value) => transform(value)
     case Result.Err(error) => Result.Err(error)
   }
-
-  def mapError[F](transform: E => F): Result[T, F] = this match {
-    case Result.Ok(value) => Result.Ok(value)
-    case Result.Err(error) => Result.Err(transform(error))
-  }
-
-  def fold[U](onError: E => U, onSuccess: T => U): U = this match {
-    case Result.Ok(value) => onSuccess(value)
-    case Result.Err(error) => onError(error)
-  }
-
-  def toOption: Option[T] = this match {
-    case Result.Ok(value) => Some(value)
-    case Result.Err(_) => None
-  }
 }
 
 object Result {
@@ -69,8 +54,4 @@ object Result {
     loop(initial)
   }
 
-  /** Succeeds when the condition holds, otherwise fails with the given error. */
-  def require[E](condition: Boolean, error: => E): Result[Unit, E] = {
-    if condition then Result.Ok(()) else Result.Err(error)
-  }
 }

@@ -5,7 +5,7 @@ import scala.util.hashing.MurmurHash3
 
 import scalean.kernel.environment.{ReducibilityHints, UnfoldingOrder}
 import scalean.kernel.term.{Expr, KnownNames, Level, LevelOrder, Literal, Name}
-import scalean.util.Memo
+import scalean.util.MemoSet
 
 /**
  * An unordered pair of terms. Its hash is symmetric and, unlike a combination such as `xor`, not
@@ -67,8 +67,8 @@ trait Conversion { self: TypeChecker =>
    * unequal. Both depend only on the session's environment and the terms; the second only skips
    * repeating a comparison that failed.
    */
-  private val provenEqual = Memo[TermPair, Unit]()
-  private val unequalArguments = Memo[TermPair, Unit]()
+  private val provenEqual = MemoSet[TermPair]()
+  private val unequalArguments = MemoSet[TermPair]()
 
   /**
    * In eager mode, literal arithmetic and `Bool.true` reflection also apply to terms with free
@@ -94,7 +94,7 @@ trait Conversion { self: TypeChecker =>
   def isDefEq(left: Expr, right: Expr): Boolean = {
     left == right || {
       val equal = isDefEqCore(left, right)
-      if equal then provenEqual.remember(TermPair(left, right), ())
+      if equal then provenEqual.add(TermPair(left, right))
       equal
     }
   }
@@ -287,7 +287,7 @@ trait Conversion { self: TypeChecker =>
           isDefEqLevels(leftHead.constant.levels, rightHead.constant.levels) &&
           left.argumentCount == right.argumentCount &&
           left.arguments.lazyZip(right.arguments).toList.reverse.forall(isDefEq)
-        if !equal then unequalArguments.remember(TermPair(left, right), ())
+        if !equal then unequalArguments.add(TermPair(left, right))
         equal
       }
       case _ => false
