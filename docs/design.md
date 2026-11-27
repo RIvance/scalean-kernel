@@ -583,6 +583,8 @@ scalean-kernel [--nat-literal-limit BYTES] [--stack-size BYTES] [--verbose] FILE
 | declined: an unsupported format version or a reached resource bound | 2 |
 | error: a violated internal invariant or exhausted memory or stack | 3 |
 
+An invalid command line exits with 64, distinct from every verdict.
+
 The verdict is printed on standard output, diagnostics on standard error. Checking recurses as deep
 as the terms are nested, so it runs on a thread whose stack size is an option.
 
@@ -599,10 +601,10 @@ deterministic, and entries are never changed.
 | alpha-equivalence per pair of nodes | one comparison | equality of two nodes depends only on the nodes |
 | inferred types, per mode | a session | inference depends on the session's environment and configuration and on the term; locals carry their types |
 | `whnfCore` and `whnf` results | a session | likewise; `let`-bound locals carry their values |
+| definition values and recursor rules instantiated at given levels | a session | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
 | proven equalities | a session | an equality, once established, holds in the session's environment |
 | failed argument comparisons in lazy delta | a session | only skips repeating a comparison that failed; the conversion continues as without it |
 
-| definition values and recursor rules instantiated at given levels | a session | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
 ## 17. Deviations from the reference
 
 | Area | Reference (v4.35) | scalean-kernel | Effect |

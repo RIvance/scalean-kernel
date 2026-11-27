@@ -21,3 +21,13 @@ sbt compile
 sbt test
 sbt scalafmtCheckAll
 ```
+
+## Usage
+
+```sh
+sbt "run [--nat-literal-limit BYTES] [--stack-size BYTES] [--verbose] FILE|-"
+```
+
+The checker reads an NDJSON export from `FILE` (or standard input for `-`), prints its verdict
+(`accepted`, `rejected`, `declined` or `error`) and exits with 0, 1, 2 or 3 respectively;
+diagnostics go to standard error.
