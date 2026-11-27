@@ -1,0 +1,26 @@
+package scalean.kernel.term
+
+import munit.FunSuite
+
+final class NaturalSuite extends FunSuite {
+  private def nat(value: Long): Natural = Natural.fromLong(value).get
+
+  test("decimal parsing accepts digits only") {
+    assertEquals(Natural.fromDecimal("12345678901234567890123").map(_.show), Some("12345678901234567890123"))
+    assertEquals(Natural.fromDecimal(""), None)
+    assertEquals(Natural.fromDecimal("-1"), None)
+    assertEquals(Natural.fromDecimal("1e3"), None)
+  }
+
+  test("operations follow Lean's total Nat semantics") {
+    assertEquals(nat(3).monus(nat(5)), Natural.zero)
+    assertEquals(nat(7).divide(Natural.zero), Natural.zero)
+    assertEquals(nat(7).modulo(Natural.zero), nat(7))
+    assertEquals(nat(12).gcd(nat(18)), nat(6))
+    assertEquals(nat(42).shiftRight(Natural.fromDecimal("18446744073709551616").get), Natural.zero)
+    assertEquals(nat(3).shiftLeft(4), nat(48))
+    assertEquals(nat(2).power(10), nat(1024))
+    assertEquals(nat(0).predecessor, None)
+    assertEquals(nat(256).byteSize, 2L)
+  }
+}

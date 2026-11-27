@@ -1,0 +1,42 @@
+package scalean.kernel.term
+
+/** Binder annotations; they never affect checking and are ignored by term equality. */
+enum BinderInfo {
+  case Default, Implicit, StrictImplicit, InstanceImplicit
+}
+
+/** Identity of a local; unique within the admission of one declaration. */
+final case class LocalId(value: Long)
+
+/**
+ * A local hypothesis: a free variable with its type and, for a `let`, its value. Locals are
+ * created when checking goes under a binder; they are equal iff their ids are, and an id is
+ * never reused for a different type or value.
+ */
+final case class Local(id: LocalId, name: Name, tpe: Expr, value: Option[Expr], info: BinderInfo) {
+  def toExpr: Expr = Expr.FVar(this)
+
+  override def equals(other: Any): Boolean = other match {
+    case that: Local => id == that.id
+    case _ => false
+  }
+
+  override def hashCode: Int = id.hashCode
+}
+
+/**
+ * Supplies the ids of fresh locals. A supply belongs to the admission of one declaration; locals
+ * never outlive it, because every admitted constant is a closed term.
+ */
+final class LocalSupply {
+  private var issued: Long = 0
+
+  def fresh(name: Name, tpe: Expr, info: BinderInfo): Local = Local(nextId(), name, tpe, None, info)
+
+  def freshLet(name: Name, tpe: Expr, value: Expr): Local = Local(nextId(), name, tpe, Some(value), BinderInfo.Default)
+
+  private def nextId(): LocalId = {
+    issued += 1
+    LocalId(issued)
+  }
+}
