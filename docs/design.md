@@ -553,9 +553,10 @@ The replay folds a source into its state (environment, quotient status, buffered
 and returns a summary or a `ReplayError`:
 
 - the header comes first and once, with a supported format version;
-- an axiom, definition, theorem or opaque constant becomes the corresponding declaration; unsafe
-  or partial definitions whose `all` names other constants are buffered until their block is
-  complete and then admitted as one mutual declaration;
+- an axiom, safe definition, theorem or opaque constant becomes the corresponding declaration;
+  unsafe and partial definitions, which may refer to each other, are buffered until every
+  definition their `all` lists has been read, and are then admitted as one mutual declaration in
+  that order;
 - the first quotient constant admits the quotient declaration, and each quotient constant must
   equal the canonical constant of its name;
 - an inductive block becomes a declaration built from its types (level parameters, parameter
