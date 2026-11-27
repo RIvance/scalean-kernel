@@ -2,51 +2,46 @@ package scalean.kernel.inductive
 
 import scala.annotation.tailrec
 
-import scalean.kernel.contract.{Admissibility, InductiveError, KernelConfig, KernelError, KernelScope}
+import scalean.kernel.contract.{Admissibility, Admission, InductiveError, KernelConfig, KernelScope}
 import scalean.kernel.environment.{
   ConstantInfo,
   ConstantVal,
   ConstructorType,
+  Declaration,
   DefinitionSafety,
   Environment,
   InductiveType,
   RecursorRule
 }
+import scalean.kernel.inductive.InductiveDeclarations.invalid
 import scalean.kernel.term.{BinderInfo, Expr, KnownNames, Level, LevelOrder, Local, LocalSupply, Name}
 import scalean.kernel.typing.TypeChecker
-
-/** The constants of a mutual block, grouped as they are declared. */
-final private[inductive] case class BlockConstants(
-  inductives: Vector[ConstantInfo.Inductive],
-  constructors: Vector[ConstantInfo.Constructor],
-  recursors: Vector[ConstantInfo.Recursor]
-) {
-  def all: Vector[ConstantInfo] = inductives ++ constructors ++ recursors
-}
 
 /**
  * A mutual block of inductive types without nested occurrences: its checks and the constants it
  * derives (the reference's `add_inductive_fn`). The phases run in the reference's order, each in a
  * session over the environment extended by the constants of the phases before it.
  *
- * @param nestedCount how many of `types` are auxiliary types standing for nested occurrences
+ * @param nestedCount how many of the declaration's types are auxiliary types standing for nested occurrences
  */
 final private[inductive] class MutualBlock(
   base: Environment,
   config: KernelConfig,
   locals: LocalSupply,
-  levelParams: List[Name],
-  parameterCount: Int,
-  types: Vector[InductiveType],
-  isUnsafe: Boolean,
+  declaration: Declaration.InductiveDeclaration,
   nestedCount: Int
 )(using scope: KernelScope) {
+  private val levelParams: List[Name] = declaration.levelParams
+  private val parameterCount: Int = declaration.parameterCount
+  private val types: Vector[InductiveType] = declaration.types.toVector
+  private val isUnsafe: Boolean = declaration.isUnsafe
   private val levels: List[Level] = levelParams.map(Level.Param(_))
   private val typeConstants: Vector[Expr] = types.map(inductiveType => Expr.Const(inductiveType.name, levels))
   private val typeNames: Set[Name] = types.map(_.name).toSet
-  private val safety: DefinitionSafety = if isUnsafe then DefinitionSafety.Unsafe else DefinitionSafety.Safe
+  private val safety: DefinitionSafety = DefinitionSafety.of(isUnsafe)
 
-  def admit(): BlockConstants = {
+  /** The block's types, then their constructors, then their recursors, each phase checked. */
+  def admit(): Admission = {
     val shape = checkTypes()
     val inductives = inductiveConstants(shape)
     val withTypes = Admissibility.declare(base, inductives)
@@ -55,14 +50,13 @@ final private[inductive] class MutualBlock(
     val withConstructors = Admissibility.declare(withTypes, constructors)
     val premises = recursorPremises(shape, session(withConstructors, levelParams))
     val recursors = recursorConstants(shape, premises)
-    checkRecursors(shape, premises, recursors, Admissibility.declare(withConstructors, recursors))
-    BlockConstants(inductives, constructors, recursors)
+    val withRecursors = Admissibility.declare(withConstructors, recursors)
+    checkRecursors(shape, premises, recursors, withRecursors)
+    Admission(withRecursors, inductives ++ constructors ++ recursors)
   }
 
-  private def fail(error: InductiveError): Nothing = scope.fail(KernelError.InvalidInductive(error))
-
-  private def session(environment: Environment, universeParams: List[Name]): TypeChecker = {
-    TypeChecker(environment, config, locals, safety, universeParams)
+  private def session(snapshot: Environment, universeParams: List[Name]): TypeChecker = {
+    TypeChecker(snapshot, config, locals, safety, universeParams)
   }
 
   /** A fresh local for the binder of `pi`, typed without annotations (`mk_local_decl_for`). */
@@ -114,13 +108,14 @@ final private[inductive] class MutualBlock(
     types.foreach(inductiveType => checker.check(inductiveType.tpe))
     val first = types.head
     val (firstBinders, firstSort) = telescope(first.tpe, Vector.empty, checker)
-    if firstBinders.size < parameterCount then fail(InductiveError.ParameterCountMismatch(first.name))
+    if firstBinders.size < parameterCount then invalid(InductiveError.ParameterCountMismatch(first.name))
     val parameters = firstBinders.take(parameterCount)
     val resultLevel = checker.ensureSort(firstSort).level
     val laterIndexCounts = types.tail.map { inductiveType =>
-      val (indices, sort) = telescope(afterParameters(inductiveType, parameters, checker), Vector.empty, checker)
+      val (indices, sort) =
+        telescope(instantiateBlockParameters(inductiveType, parameters, checker), Vector.empty, checker)
       if !LevelOrder.isEquivalent(checker.ensureSort(sort).level, resultLevel) then {
-        fail(InductiveError.UniverseMismatch(inductiveType.name))
+        invalid(InductiveError.UniverseMismatch(inductiveType.name))
       }
       indices.size
     }
@@ -128,14 +123,18 @@ final private[inductive] class MutualBlock(
   }
 
   /** The type with its parameters instantiated, each parameter's type being the block parameter's. */
-  private def afterParameters(inductiveType: InductiveType, parameters: Vector[Local], checker: TypeChecker): Expr = {
+  private def instantiateBlockParameters(
+    inductiveType: InductiveType,
+    parameters: Vector[Local],
+    checker: TypeChecker
+  ): Expr = {
     parameters.foldLeft(inductiveType.tpe) { (tpe, parameter) =>
       checker.whnf(tpe) match {
         case Expr.Pi(_, domain, body, _) => {
-          if !checker.isDefEq(domain, parameter.tpe) then fail(InductiveError.ParameterMismatch(inductiveType.name))
+          if !checker.isDefEq(domain, parameter.tpe) then invalid(InductiveError.ParameterMismatch(inductiveType.name))
           body.instantiateOne(parameter.toExpr)
         }
-        case _ => fail(InductiveError.ParameterCountMismatch(inductiveType.name))
+        case _ => invalid(InductiveError.ParameterCountMismatch(inductiveType.name))
       }
     }
   }
@@ -187,11 +186,6 @@ final private[inductive] class MutualBlock(
     types.indices.find(isValidTypeApplication(shape, term, _))
   }
 
-  /** The block type, if any, that a field of this type produces after its Π binders (`is_rec_argument`). */
-  private def recursiveTarget(shape: Shape, fieldType: Expr, checker: TypeChecker): Option[Int] = {
-    validTypeApplication(shape, telescope(fieldType, Vector.empty, checker)._2)
-  }
-
   /** The block type and the index arguments of a valid application of a block type. */
   private def typeAndIndices(shape: Shape, term: Expr): (Int, Vector[Expr]) = {
     val index = validTypeApplication(shape, term).getOrElse {
@@ -216,18 +210,18 @@ final private[inductive] class MutualBlock(
     if mentionsBlockType(reduced) then {
       reduced match {
         case pi: Expr.Pi => {
-          if mentionsBlockType(pi.domain) then fail(InductiveError.NonPositiveOccurrence(constructor, argument))
+          if mentionsBlockType(pi.domain) then invalid(InductiveError.NonPositiveOccurrence(constructor, argument))
           checkPositivity(shape, pi.body.instantiateOne(local(pi).toExpr), constructor, argument, checker)
         }
         case _ => {
           if validTypeApplication(shape, reduced).isEmpty then
-            fail(InductiveError.InvalidOccurrence(constructor, argument))
+            invalid(InductiveError.InvalidOccurrence(constructor, argument))
         }
       }
     }
   }
 
-  /** Each constructor is well typed and returns its type (`check_constructors`); the types are declared. */
+  /** Each constructor is well typed and returns its type (`check_constructors`), where the types are declared. */
   private def checkConstructors(shape: Shape, environment: Environment): Unit = {
     val checker = session(environment, levelParams)
     types.zipWithIndex.foreach { (inductiveType, typeIndex) =>
@@ -235,7 +229,7 @@ final private[inductive] class MutualBlock(
         checker.check(constructor.tpe)
         val result = checkConstructorArguments(shape, constructor, checker)
         if !isValidTypeApplication(shape, result, typeIndex) then
-          fail(InductiveError.InvalidReturnType(constructor.name))
+          invalid(InductiveError.InvalidReturnType(constructor.name))
       }
     }
   }
@@ -250,14 +244,14 @@ final private[inductive] class MutualBlock(
     def walk(current: Expr, position: Int): Expr = current match {
       case pi: Expr.Pi if position < parameterCount => {
         if !checker.isDefEq(pi.domain, shape.parameters(position).tpe) then {
-          fail(InductiveError.ConstructorParameterMismatch(constructor.name, position))
+          invalid(InductiveError.ConstructorParameterMismatch(constructor.name, position))
         }
         walk(pi.body.instantiateOne(shape.parameterTerms(position)), position + 1)
       }
       case pi: Expr.Pi => {
         val fieldLevel = checker.sortOf(pi.domain).level
         if !(LevelOrder.isGeq(shape.resultLevel, fieldLevel) || shape.resultLevel.isAlwaysZero) then {
-          fail(InductiveError.FieldUniverseTooLarge(constructor.name, position))
+          invalid(InductiveError.FieldUniverseTooLarge(constructor.name, position))
         }
         if !isUnsafe then checkPositivity(shape, pi.domain, constructor.name, position, checker)
         walk(pi.body.instantiateOne(local(pi).toExpr), position + 1)
@@ -284,12 +278,34 @@ final private[inductive] class MutualBlock(
 
   // Recursors
 
-  /** A field of an opened constructor: its local, its declared type, and whether it is recursive. */
-  final private case class Field(local: Local, declaredType: Expr, isRecursive: Boolean)
+  /** A field of an opened constructor: its local, its declared type, and its induction hypothesis if it is recursive. */
+  final private case class Field(local: Local, declaredType: Expr, hypothesis: Option[Hypothesis])
 
-  /** A constructor type opened by its Π binders, its parameters instantiated with the block's. */
-  final private case class OpenedConstructor(name: Name, fields: Vector[Field], result: Expr) {
+  /**
+   * A constructor type opened by its Π binders, its parameters instantiated with the block's: its
+   * fields, and the block type and index arguments of its result.
+   */
+  final private case class OpenedConstructor(name: Name, fields: Vector[Field], target: Int, indices: Vector[Expr]) {
     def fieldLocals: Vector[Local] = fields.map(_.local)
+
+    def hypotheses: Vector[Hypothesis] = fields.flatMap(_.hypothesis)
+  }
+
+  /**
+   * A field is recursive when its declared type, after its Π binders in weak head normal form, is
+   * an application of a block type (`is_rec_argument`); those binders and that application make up
+   * its induction hypothesis.
+   */
+  private def hypothesisFor(
+    shape: Shape,
+    field: Local,
+    declaredType: Expr,
+    checker: TypeChecker
+  ): Option[Hypothesis] = {
+    val (binders, target) = telescope(declaredType, Vector.empty, checker)
+    validTypeApplication(shape, target).map(index =>
+      Hypothesis(field, binders, index, target.arguments.drop(parameterCount))
+    )
   }
 
   private def openConstructor(shape: Shape, constructor: ConstructorType, checker: TypeChecker): OpenedConstructor = {
@@ -299,10 +315,14 @@ final private[inductive] class MutualBlock(
         walk(pi.body.instantiateOne(shape.parameterTerms(position)), position + 1, fields)
       }
       case pi: Expr.Pi => {
-        val field = Field(local(pi), pi.domain, recursiveTarget(shape, pi.domain, checker).isDefined)
-        walk(pi.body.instantiateOne(field.local.toExpr), position + 1, fields :+ field)
+        val field = local(pi)
+        val opened = Field(field, pi.domain, hypothesisFor(shape, field, pi.domain, checker))
+        walk(pi.body.instantiateOne(field.toExpr), position + 1, fields :+ opened)
       }
-      case result => OpenedConstructor(constructor.name, fields, result)
+      case result => {
+        val (target, indices) = typeAndIndices(shape, result)
+        OpenedConstructor(constructor.name, fields, target, indices)
+      }
     }
     walk(constructor.tpe, 0, Vector.empty)
   }
@@ -330,9 +350,8 @@ final private[inductive] class MutualBlock(
         case Nil => false
         case List(constructor) => {
           val opened = openConstructor(shape, constructor, checker)
-          val resultArguments = opened.result.arguments
           opened.fields.exists { field =>
-            !checker.sortOf(field.declaredType).level.isAlwaysZero && !resultArguments.contains(field.local.toExpr)
+            !checker.sortOf(field.declaredType).level.isAlwaysZero && !opened.indices.contains(field.local.toExpr)
           }
         }
         case _ => true
@@ -374,6 +393,7 @@ final private[inductive] class MutualBlock(
 
   /** The premises the block's recursors share, and each type's indices and major premise (`mk_rec_infos`). */
   final private case class Premises(
+    parameters: Vector[Local],
     eliminationLevel: Level,
     motives: Vector[Local],
     minors: Vector[Vector[Minor]],
@@ -386,9 +406,12 @@ final private[inductive] class MutualBlock(
 
     val minorPremises: Vector[Local] = minors.flatten.map(_.premise)
 
-    def recursor(index: Int): Expr = {
-      Expr.Const(KnownNames.recursorOf(types(index).name), universeParams.map(Level.Param(_)))
-    }
+    /** The binders every recursor and rule starts with: parameters, motives, minor premises. */
+    val prefix: Vector[Local] = parameters ++ motives ++ minorPremises
+
+    def recursorName(index: Int): Name = KnownNames.recursorOf(types(index).name)
+
+    def recursor(index: Int): Expr = Expr.Const(recursorName(index), universeParams.map(Level.Param(_)))
   }
 
   private def recursorPremises(shape: Shape, checker: TypeChecker): Premises = {
@@ -406,10 +429,10 @@ final private[inductive] class MutualBlock(
     }
     val minors = types.map { inductiveType =>
       inductiveType.constructors.toVector.map { constructor =>
-        minor(shape, inductiveType.name, openConstructor(shape, constructor, checker), motives, checker)
+        minor(shape, inductiveType.name, openConstructor(shape, constructor, checker), motives)
       }
     }
-    Premises(eliminationLevel, motives, minors, majors)
+    Premises(shape.parameters, eliminationLevel, motives, minors, majors)
   }
 
   /*
@@ -423,22 +446,16 @@ final private[inductive] class MutualBlock(
     shape: Shape,
     typeName: Name,
     constructor: OpenedConstructor,
-    motives: Vector[Local],
-    checker: TypeChecker
+    motives: Vector[Local]
   ): Minor = {
-    val hypotheses = constructor.fields.filter(_.isRecursive).map { field =>
-      val (binders, target) = telescope(field.local.tpe, Vector.empty, checker)
-      val (targetIndex, indices) = typeAndIndices(shape, target)
-      Hypothesis(field.local, binders, targetIndex, indices)
-    }
+    val hypotheses = constructor.hypotheses
     val hypothesisLocals = hypotheses.map { hypothesis =>
       val motive = Expr.applications(motives(hypothesis.target).toExpr, hypothesis.indices)
       val name = hypothesis.field.name.withSuffix(KnownNames.inductionHypothesisSuffix)
       local(name, Expr.pis(hypothesis.binders, Expr.App(motive, hypothesis.appliedField)))
     }
-    val (resultIndex, resultIndices) = typeAndIndices(shape, constructor.result)
-    val conclusion =
-      Expr.App(Expr.applications(motives(resultIndex).toExpr, resultIndices), introduction(shape, constructor))
+    val motive = Expr.applications(motives(constructor.target).toExpr, constructor.indices)
+    val conclusion = Expr.App(motive, introduction(shape, constructor))
     val premiseType = Expr.pis(constructor.fieldLocals ++ hypothesisLocals, conclusion)
     Minor(constructor, hypotheses, local(constructor.name.replacePrefix(typeName, Name.Anonymous), premiseType))
   }
@@ -452,7 +469,7 @@ final private[inductive] class MutualBlock(
    *   fun p⃗ motives minors f⃗ => minor_c f⃗ ih…
    */
   private def recursorConstants(shape: Shape, premises: Premises): Vector[ConstantInfo.Recursor] = {
-    val prefix = shape.parameters ++ premises.motives ++ premises.minorPremises
+    val prefix = premises.prefix
     val prefixTerms = prefix.map(_.toExpr)
     types.indices.toVector.map { index =>
       val major = premises.majors(index)
@@ -468,7 +485,7 @@ final private[inductive] class MutualBlock(
         RecursorRule(minor.constructor.name, fields.size, Expr.lambdas(prefix ++ fields, body))
       }
       ConstantInfo.Recursor(
-        ConstantVal(KnownNames.recursorOf(types(index).name), premises.universeParams, recursorType),
+        ConstantVal(premises.recursorName(index), premises.universeParams, recursorType),
         types.map(_.name).toList,
         parameterCount,
         major.indices.size,
@@ -492,15 +509,14 @@ final private[inductive] class MutualBlock(
     environment: Environment
   ): Unit = {
     val checker = session(environment, premises.universeParams)
-    val prefixTerms = (shape.parameters ++ premises.motives ++ premises.minorPremises).map(_.toExpr)
+    val prefixTerms = premises.prefix.map(_.toExpr)
     recursors.zipWithIndex.foreach { (recursor, index) =>
       checker.check(recursor.tpe)
       premises.minors(index).foreach { minor =>
-        val (_, indices) = typeAndIndices(shape, minor.constructor.result)
-        val application = Expr.applications(premises.recursor(index), prefixTerms ++ indices)
+        val application = Expr.applications(premises.recursor(index), prefixTerms ++ minor.constructor.indices)
         val left = Expr.App(application, introduction(shape, minor.constructor))
         if !checker.isDefEq(checker.infer(checker.whnf(left)), checker.infer(left)) then {
-          fail(InductiveError.RecursorNotTypePreserving(minor.constructor.name))
+          invalid(InductiveError.RecursorNotTypePreserving(minor.constructor.name))
         }
       }
     }

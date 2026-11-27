@@ -3,8 +3,9 @@ package scalean.kernel.inductive
 import scala.annotation.tailrec
 
 import scalean.kernel.contract.{InductiveError, KernelError, KernelScope}
+import scalean.kernel.inductive.InductiveDeclarations.invalid
 import scalean.kernel.environment.{ConstantInfo, ConstructorType, Declaration, Environment, InductiveType}
-import scalean.kernel.term.{Expr, KnownNames, Level, Local, LocalSupply, Name, Search}
+import scalean.kernel.term.{BinderKind, Expr, KnownNames, Level, Local, LocalSupply, Name, Search}
 
 /** An auxiliary type: `name` stands for the nested occurrence `inductive D⃗`, with `D⃗` over the block's parameters. */
 final private[inductive] case class Auxiliary(name: Name, inductive: Expr.Const, parameterArguments: Vector[Expr]) {
@@ -12,13 +13,13 @@ final private[inductive] case class Auxiliary(name: Name, inductive: Expr.Const,
 }
 
 /**
- * A declaration with its nested occurrences eliminated: the declared types followed by the
- * auxiliary types, whose occurrences are terms over `parameters`, the binders of the first
- * declared type's parameters.
+ * A declaration with its nested occurrences eliminated: the auxiliary declaration, whose types are
+ * the declared types followed by the auxiliary types, and the auxiliary types' occurrences, terms
+ * over `parameters`, the binders of the first declared type's parameters.
  */
 final private[inductive] case class AuxiliaryBlock(
+  declaration: Declaration.InductiveDeclaration,
   parameters: Vector[Local],
-  types: Vector[InductiveType],
   auxiliaries: Vector[Auxiliary]
 )
 
@@ -36,24 +37,18 @@ final private[inductive] case class AuxiliaryBlock(
 final private[inductive] class NestedElimination(
   environment: Environment,
   declaration: Declaration.InductiveDeclaration,
+  first: InductiveType,
   locals: LocalSupply
 )(using scope: KernelScope) {
   private val parameterCount: Int = declaration.parameterCount
   private val levels: List[Level] = declaration.levelParams.map(Level.Param(_))
-
-  private val parameters: Vector[Local] = {
-    val first = declaration.types.head
-    openParameters(first.name, first.tpe)._1
-  }
-
+  private val parameters: Vector[Local] = openParameters(first.name, first.tpe)._1
   private val parameterTerms: Vector[Expr] = parameters.map(_.toExpr)
 
   def eliminate(): AuxiliaryBlock = {
     val finished = processFrom(0, Progress(declaration.types.toVector, Vector.empty, 1))
-    AuxiliaryBlock(parameters, finished.types, finished.auxiliaries)
+    AuxiliaryBlock(declaration.copy(types = finished.types.toList), parameters, finished.auxiliaries)
   }
-
-  private def fail(error: InductiveError): Nothing = scope.fail(KernelError.InvalidInductive(error))
 
   /** The block so far, the auxiliary types among it, and the next index for an auxiliary name. */
   final private case class Progress(types: Vector[InductiveType], auxiliaries: Vector[Auxiliary], nextIndex: Int) {
@@ -75,36 +70,21 @@ final private[inductive] class NestedElimination(
     } else {
       val inductiveType = progress.types(position)
       val start = (Vector.empty[ConstructorType], progress)
-      val (constructors, advanced) = inductiveType.constructors.foldLeft(start) { (state, constructor) =>
-        val (processed, current) = state
-        val (tpe, next) = eliminateIn(constructor, current)
-        (processed :+ constructor.copy(tpe = tpe), next)
-      }
+      val (constructors, advanced) =
+        inductiveType.constructors.foldLeft(start) { case ((processed, current), constructor) =>
+          val (tpe, next) = eliminateIn(constructor, current)
+          (processed :+ constructor.copy(tpe = tpe), next)
+        }
       val updated = inductiveType.copy(constructors = constructors.toList)
       processFrom(position + 1, advanced.copy(types = advanced.types.updated(position, updated)))
     }
   }
 
-  /**
-   * Opens the leading Π binders of a type that bind the block's parameters, keeping their names,
-   * types and binder information (`get_params`).
-   */
+  /** The leading Π binders of a type that bind the block's parameters, opened (`get_params`). */
   private def openParameters(constant: Name, tpe: Expr): (Vector[Local], Expr) = {
-    @tailrec
-    def openFrom(current: Expr, opened: Vector[Local]): (Vector[Local], Expr) = {
-      if opened.size == parameterCount then {
-        (opened, current)
-      } else {
-        current match {
-          case Expr.Pi(name, domain, body, info) => {
-            val parameter = locals.fresh(name, domain, info)
-            openFrom(body.instantiateOne(parameter.toExpr), opened :+ parameter)
-          }
-          case _ => fail(InductiveError.ParameterCountMismatch(constant))
-        }
-      }
+    Parameters.open(tpe, parameterCount, BinderKind.Pi, locals).getOrElse {
+      invalid(InductiveError.ParameterCountMismatch(constant))
     }
-    openFrom(tpe, Vector.empty)
   }
 
   /**
@@ -151,7 +131,7 @@ final private[inductive] class NestedElimination(
     }
     occurrence.foreach { found =>
       if found.parameterArguments.exists(_.hasLooseBVars) then {
-        fail(InductiveError.NestedParameterWithLooseVariables(found.head.name))
+        invalid(InductiveError.NestedParameterWithLooseVariables(found.head.name))
       }
       if found.head.levels.length != found.inductive.levelParams.length then {
         scope.fail(KernelError.LevelArityMismatch(
@@ -179,9 +159,9 @@ final private[inductive] class NestedElimination(
     if progress.auxiliaryFor(keyOf(occurrence, binders)).isDefined then {
       progress
     } else {
-      occurrence.inductive.all.foldLeft(progress)((current, member) =>
+      occurrence.inductive.all.foldLeft(progress) { (current, member) =>
         addAuxiliary(current, occurrence, member, binders)
-      )
+      }
     }
   }
 
@@ -208,7 +188,7 @@ final private[inductive] class NestedElimination(
     val memberType =
       environment.inductive(member).getOrElse(throw new IllegalStateException(s"$member is not inductive"))
     val constructors = memberType.constructors.map { constructorName =>
-      val constructor = environment.find(constructorName).getOrElse {
+      val constructor = environment.constructor(constructorName).getOrElse {
         throw new IllegalStateException(s"undeclared constructor $constructorName")
       }
       ConstructorType(constructorName.replacePrefix(member, name), specialised(constructor))
@@ -231,7 +211,7 @@ final private[inductive] class NestedElimination(
       } else {
         current match {
           case Expr.Pi(_, _, body, _) => strip(body, remaining - 1)
-          case _ => fail(InductiveError.IllFormedNestedOccurrence(inductive))
+          case _ => invalid(InductiveError.IllFormedNestedOccurrence(inductive))
         }
       }
     }

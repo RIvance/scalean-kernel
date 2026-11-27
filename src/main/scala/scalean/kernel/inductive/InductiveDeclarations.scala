@@ -1,7 +1,7 @@
 package scalean.kernel.inductive
 
 import scalean.kernel.contract.{Admissibility, Admission, InductiveError, KernelConfig, KernelError, KernelScope}
-import scalean.kernel.environment.{ConstructorType, Declaration, Environment}
+import scalean.kernel.environment.{ConstructorType, Declaration, Environment, InductiveType}
 import scalean.kernel.term.{Expr, KnownNames, Level, LocalSupply, Name, Search}
 
 /**
@@ -18,40 +18,31 @@ object InductiveDeclarations {
     config: KernelConfig,
     locals: LocalSupply
   )(using scope: KernelScope): Admission = {
-    checkSyntax(declaration)
-    val block = NestedElimination(environment, declaration, locals).eliminate()
-    val constants = MutualBlock(
-      environment,
-      config,
-      locals,
-      declaration.levelParams,
-      declaration.parameterCount,
-      block.types,
-      declaration.isUnsafe,
-      block.auxiliaries.size
-    ).admit()
-    val added = {
-      if block.auxiliaries.isEmpty then constants.all
-      else NestedRestoration(environment, config, locals, declaration, block).restore(constants)
-    }
-    Admission(environment.addAll(added), added)
+    val first = checkSyntax(declaration)
+    val block = NestedElimination(environment, declaration, first, locals).eliminate()
+    val auxiliary = MutualBlock(environment, config, locals, block.declaration, block.auxiliaries.size).admit()
+    if block.auxiliaries.isEmpty then auxiliary
+    else NestedRestoration(environment, config, locals, declaration, block).restore(auxiliary)
   }
 
-  private def invalid(error: InductiveError)(using scope: KernelScope): Nothing = {
+  /** Rejects the declaration being admitted. */
+  private[inductive] def invalid(error: InductiveError)(using scope: KernelScope): Nothing = {
     scope.fail(KernelError.InvalidInductive(error))
   }
 
   /**
-   * The block is not empty and its universe parameters are distinct; types and constructor types
-   * are closed, mention no auxiliary constant, and use the block's types uniformly.
+   * The block is not empty, its parameter count is a count and its universe parameters are
+   * distinct; types and constructor types are closed, mention no auxiliary constant, and use the
+   * block's types uniformly. Returns the first type.
    */
-  private def checkSyntax(declaration: Declaration.InductiveDeclaration)(using scope: KernelScope): Unit = {
+  private def checkSyntax(declaration: Declaration.InductiveDeclaration)(using scope: KernelScope): InductiveType = {
     val first = declaration.types.headOption.getOrElse(invalid(InductiveError.EmptyBlock))
-    if declaration.parameterCount < 0 then invalid(InductiveError.ParameterCountMismatch(first.name))
+    if declaration.parameterCount < 0 then invalid(InductiveError.InvalidParameterCount(declaration.parameterCount))
     Admissibility.ensureDistinct(declaration.levelParams)
     val constructors = declaration.types.flatMap(_.constructors)
-    val terms = declaration.types.map(inductiveType => inductiveType.name -> inductiveType.tpe) ++
-      constructors.map(constructor => constructor.name -> constructor.tpe)
+    val typeSignatures = declaration.types.map(inductiveType => inductiveType.name -> inductiveType.tpe)
+    val constructorSignatures = constructors.map(constructor => constructor.name -> constructor.tpe)
+    val terms = typeSignatures ++ constructorSignatures
     terms.foreach { (name, term) =>
       Admissibility.ensureClosed(name, term)
       if mentionsAuxiliaryName(term) then invalid(InductiveError.ReservedNestedPrefix(name))
@@ -61,6 +52,7 @@ object InductiveDeclarations {
         invalid(InductiveError.NonUniformOccurrence(constructor.name, inductive))
       }
     }
+    first
   }
 
   /**

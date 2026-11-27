@@ -23,6 +23,7 @@ enum MutualDefinitionError {
 /** Why an inductive declaration is rejected. */
 enum InductiveError {
   case EmptyBlock
+  case InvalidParameterCount(count: Int)
   case ReservedNestedPrefix(constant: Name)
   case NonUniformOccurrence(constructor: Name, inductive: Name)
   case ParameterCountMismatch(constant: Name)
