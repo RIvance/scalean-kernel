@@ -1,20 +1,25 @@
 package scalean.kernel.typing
 
 import scala.annotation.tailrec
+import scala.util.hashing.MurmurHash3
 
 import scalean.kernel.environment.{ReducibilityHints, UnfoldingOrder}
 import scalean.kernel.term.{Expr, KnownNames, Level, LevelOrder, Literal, Local, Name}
 import scalean.util.Memo
 
-/** An unordered pair of terms. */
+/**
+ * An unordered pair of terms. Its hash is symmetric and, unlike a combination such as `xor`, not
+ * constant on pairs of terms with equal hashes, so tables of pairs spread evenly.
+ */
 final private[typing] case class TermPair(first: Expr, second: Expr) {
   override def equals(other: Any): Boolean = other match {
-    case that: TermPair => (first == that.first && second == that.second) ||
-      (first == that.second && second == that.first)
+    case that: TermPair => {
+      (first == that.first && second == that.second) || (first == that.second && second == that.first)
+    }
     case _ => false
   }
 
-  override def hashCode: Int = first.hashCode ^ second.hashCode
+  override def hashCode: Int = MurmurHash3.unorderedHash(List(first.hashCode, second.hashCode), MurmurHash3.setSeed)
 }
 
 /**
@@ -47,10 +52,13 @@ trait Conversion { self: TypeChecker =>
     case Outcome.Undecided => otherwise
   }
 
+  /** Definitional equality; pairs proven equal other than by alpha-equivalence are remembered. */
   def isDefEq(left: Expr, right: Expr): Boolean = {
-    val equal = isDefEqCore(left, right)
-    if equal then provenEqual.remember(TermPair(left, right), ())
-    equal
+    left == right || {
+      val equal = isDefEqCore(left, right)
+      if equal then provenEqual.remember(TermPair(left, right), ())
+      equal
+    }
   }
 
   def isDefEqLevels(left: List[Level], right: List[Level]): Boolean = {
