@@ -601,6 +601,7 @@ deterministic, and entries are never changed.
 | proven equalities | a session | an equality, once established, holds in the session's environment |
 | failed argument comparisons in lazy delta | a session | only skips repeating a comparison that failed; the conversion continues as without it |
 
+| definition values and recursor rules instantiated at given levels | a session | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
 ## 17. Deviations from the reference
 
 | Area | Reference (v4.35) | scalean-kernel | Effect |

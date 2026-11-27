@@ -32,6 +32,15 @@ trait Reduction { self: TypeChecker =>
   private val coreNormalForms = Memo[Expr, Expr]()
   private val normalForms = Memo[Expr, Expr]()
 
+  /**
+   * Definition values and recursor rules with their universe parameters instantiated, by constant
+   * and levels (and constructor). An instance depends only on these and on the session's
+   * environment; remembering it lets every unfolding and reduction of one instance share it
+   * instead of copying the constant's term for each.
+   */
+  private val valueInstances = Memo[Expr.Const, Expr]()
+  private val ruleInstances = Memo[(Expr.Const, Name), Expr]()
+
   private var eager = false
 
   /** In eager mode, literal arithmetic and `Bool.true` reflection also apply under free variables. */
@@ -124,8 +133,10 @@ trait Reduction { self: TypeChecker =>
    */
   def unfoldDefinition(term: Expr): Option[Expr] = {
     deltaHead(term).map { definition =>
-      val levels = term.headConstant.get.levels
-      val body = definition.body.instantiateLevelParams(LevelSubstitution.of(definition.levelParams, levels))
+      val head = term.headConstant.get
+      val body = valueInstances(head) {
+        definition.body.instantiateLevelParams(LevelSubstitution.of(definition.levelParams, head.levels))
+      }
       Expr.applications(body, term.arguments)
     }
   }
@@ -179,7 +190,9 @@ trait Reduction { self: TypeChecker =>
       fields = major.arguments
       if rule.fieldCount <= fields.size
     } yield {
-      val rhs = rule.rhs.instantiateLevelParams(LevelSubstitution.of(recursor.levelParams, head.levels))
+      val rhs = ruleInstances((head, rule.constructor)) {
+        rule.rhs.instantiateLevelParams(LevelSubstitution.of(recursor.levelParams, head.levels))
+      }
       val prefix = recursor.parameterCount + recursor.motiveCount + recursor.minorCount
       Expr.applications(
         Expr.applications(Expr.applications(rhs, arguments.take(prefix)), fields.drop(fields.size - rule.fieldCount)),
