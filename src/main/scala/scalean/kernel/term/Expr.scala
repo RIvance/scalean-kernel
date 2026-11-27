@@ -116,6 +116,14 @@ enum Expr {
     case BVar(_) | FVar(_) | Sort(_) | Const(_, _) | Lit(_) => Nil
   }
 
+  /** The immediate subterms, in order, each with the number of binders it lies under within this term. */
+  def childrenUnderBinders: List[(Expr, Int)] = this match {
+    case Lambda(_, domain, body, _) => List(domain -> 0, body -> 1)
+    case Pi(_, domain, body, _) => List(domain -> 0, body -> 1)
+    case Let(_, tpe, value, body) => List(tpe -> 0, value -> 0, body -> 1)
+    case _ => children.map(_ -> 0)
+  }
+
   def hasLooseBVars: Boolean = looseBVarRange > 0
 
   /** The head of an application spine `head a₁ … aₙ`; the term itself if it is no application. */
@@ -174,7 +182,7 @@ enum Expr {
   def existsSubterm(predicate: (Expr, Int) => Boolean): Boolean = Binding.existsSubterm(this, predicate)
 
   /** The findings of a top-down search, in traversal order (see `Search`). */
-  def collect[A](select: (Expr, Int) => Search[A]): List[A] = Binding.collect(this)(select)
+  def collect[A](select: (Expr, Int) => Search[A]): Vector[A] = Binding.collect(this)(select)
 
   /** Top-down rewriting: `rule(subterm, depth)` returns a replacement, or `None` to descend. */
   def rewrite(rule: (Expr, Int) => Option[Expr]): Expr = Binding.rewrite(this)(rule)

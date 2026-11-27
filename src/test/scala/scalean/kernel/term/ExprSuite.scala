@@ -89,4 +89,13 @@ final class ExprSuite extends FunSuite {
     val codePoints = Literal.StringValue("é😀").constructorForm.toString
     assert(codePoints.contains("233") && codePoints.contains("128512"), codePoints)
   }
+
+  test("a search reports each shared node once, in the order of first occurrence") {
+    val leaf = Expr.Const(Name.of("leaf"), Nil)
+    val shared = (1 to 64).foldLeft(leaf)((term, _) => Expr.App(term, term))
+    val findings = shared.collect { (subterm, _) =>
+      if subterm.isConstantOf(Name.of("leaf")) then Search.Found(subterm) else Search.Descend
+    }
+    assertEquals(findings, Vector(leaf))
+  }
 }

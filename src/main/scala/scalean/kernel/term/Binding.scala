@@ -82,28 +82,32 @@ private[term] object Binding {
 
   /**
    * The findings of a top-down search: `select(subterm, depth)` finds a value at a subterm, skips
-   * it, or descends into its children. Findings come in traversal order; a shared node is searched
-   * once per binder depth.
+   * it, or descends into its children. Each node is searched once per binder depth, at its first
+   * visit, so findings come in the order of first occurrence and their number is bounded by the
+   * nodes of the DAG, not by its paths.
    */
-  def collect[A](term: Expr)(select: (Expr, Int) => Search[A]): List[A] = {
-    val searched = Memo[NodeAtDepth, List[A]]()
+  def collect[A](term: Expr)(select: (Expr, Int) => Search[A]): Vector[A] = {
+    val searched = Memo[NodeAtDepth, Unit]()
 
-    def visit(subterm: Expr, depth: Int): List[A] = select(subterm, depth) match {
-      case Search.Found(value) => List(value)
-      case Search.Skip => Nil
-      case Search.Descend => {
-        searched(NodeAtDepth(subterm, depth)) {
-          subterm match {
-            case Expr.Lambda(_, domain, body, _) => visit(domain, depth) ++ visit(body, depth + 1)
-            case Expr.Pi(_, domain, body, _) => visit(domain, depth) ++ visit(body, depth + 1)
-            case Expr.Let(_, tpe, value, body) => visit(tpe, depth) ++ visit(value, depth) ++ visit(body, depth + 1)
-            case _ => subterm.children.flatMap(visit(_, depth))
+    def visit(subterm: Expr, depth: Int, found: Vector[A]): Vector[A] = {
+      val node = NodeAtDepth(subterm, depth)
+      if searched.contains(node) then {
+        found
+      } else {
+        searched.remember(node, ())
+        select(subterm, depth) match {
+          case Search.Found(value) => found :+ value
+          case Search.Skip => found
+          case Search.Descend => {
+            subterm.childrenUnderBinders.foldLeft(found) { (accumulated, child) =>
+              visit(child._1, depth + child._2, accumulated)
+            }
           }
         }
       }
     }
 
-    visit(term, 0)
+    visit(term, 0, Vector.empty)
   }
 
   /** A substituted value lands under `depth` binders, so its own loose variables shift by `depth`. */
