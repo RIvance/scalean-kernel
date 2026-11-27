@@ -14,7 +14,7 @@ import scalean.kernel.environment.{
 import scalean.kernel.quotient.Quotient
 import scalean.kernel.term.Name
 import scalean.source.{DeclarationSource, Provenance, SourceDeclaration, SourceError}
-import scalean.util.Result
+import scalean.util.{Duplicates, Result}
 
 /** What a successful replay established. */
 final case class ReplaySummary(provenance: Provenance, declarations: Long, constants: Int)
@@ -29,15 +29,20 @@ final class Replay(config: KernelConfig) {
     source.fold(ReplayState.initial)(step).flatMap(finish)
   }
 
-  /** The replay so far: the environment, and unsafe or partial definitions awaiting their block. */
-  final private case class ReplayState(
-    environment: Environment,
-    pending: Vector[ConstantInfo.Definition],
-    declarations: Long
-  )
+  /** The replay so far: the environment, and the mutual block of unsafe or partial definitions being read. */
+  final private case class ReplayState(environment: Environment, pending: Option[PendingBlock], declarations: Long)
 
   private object ReplayState {
-    val initial: ReplayState = ReplayState(Environment.empty, Vector.empty, 0)
+    val initial: ReplayState = ReplayState(Environment.empty, None, 0)
+  }
+
+  /** The definitions of one mutual block read so far, by name, and the names the block lists. */
+  final private case class PendingBlock(all: List[Name], definitions: Map[Name, ConstantInfo.Definition]) {
+    def missing: List[Name] = all.filterNot(definitions.contains)
+
+    def including(definition: ConstantInfo.Definition): PendingBlock = {
+      copy(definitions = definitions.updated(definition.name, definition))
+    }
   }
 
   private def invalid[T](problem: StreamProblem): Result[T, ReplayError] =
@@ -50,8 +55,8 @@ final class Replay(config: KernelConfig) {
     }
 
   private def finish(provenance: Provenance, state: ReplayState): Result[ReplaySummary, ReplayError] = {
-    state.pending.headOption match {
-      case Some(first) => invalid(StreamProblem.IncompleteMutualBlock(missingFrom(first.all, state.pending)))
+    state.pending match {
+      case Some(block) => invalid(StreamProblem.IncompleteMutualBlock(block.missing))
       case None => Result.Ok(ReplaySummary(provenance, state.declarations, state.environment.size))
     }
   }
@@ -80,27 +85,25 @@ final class Replay(config: KernelConfig) {
     }
   }
 
-  private def missingFrom(block: List[Name], pending: Vector[ConstantInfo.Definition]): List[Name] = {
-    block.filterNot(pending.map(_.name).contains)
-  }
-
   /**
    * Unsafe and partial definitions may refer to each other, so they are admitted as one mutual
-   * declaration once every definition their `all` lists has been read.
+   * declaration, in the order their `all` lists them, once every one of them has been read.
    */
   private def buffer(state: ReplayState, definition: ConstantInfo.Definition): Result[ReplayState, ReplayError] = {
-    val block = state.pending.headOption.fold(definition.all)(_.all)
+    val block = state.pending.getOrElse(PendingBlock(definition.all, Map.empty))
     if !definition.all.contains(definition.name) then {
       invalid(StreamProblem.NotInOwnBlock(definition.name))
-    } else if definition.all != block then {
-      invalid(StreamProblem.IncompleteMutualBlock(missingFrom(block, state.pending)))
+    } else if definition.all != block.all then {
+      invalid(StreamProblem.IncompleteMutualBlock(block.missing))
+    } else if block.definitions.contains(definition.name) then {
+      invalid(StreamProblem.DuplicateConstant(definition.name))
     } else {
-      val pending = state.pending :+ definition
-      if missingFrom(block, pending).nonEmpty then {
-        Result.Ok(state.copy(pending = pending))
+      val extended = block.including(definition)
+      if extended.missing.nonEmpty then {
+        Result.Ok(state.copy(pending = Some(extended)))
       } else {
-        val ordered = block.flatMap(name => pending.find(_.name == name))
-        admit(state.copy(pending = Vector.empty), Declaration.MutualDefinitionDeclaration(ordered)).map(_._1)
+        val declaration = Declaration.MutualDefinitionDeclaration(extended.all.map(extended.definitions))
+        admit(state.copy(pending = None), declaration).map(_._1)
       }
     }
   }
@@ -119,33 +122,28 @@ final class Replay(config: KernelConfig) {
 
   /**
    * A mutual block becomes the declaration of its types with the constructors each lists; the
-   * constants the kernel derives from it must be exactly the exported ones.
+   * constants the kernel derives from it must be exactly the exported ones, so an exported
+   * constructor that no type lists is reported as not derived.
    */
   private def replayBlock(
     state: ReplayState,
     block: SourceDeclaration.InductiveBlock
   ): Result[ReplayState, ReplayError] = {
     val exported: Vector[ConstantInfo] = block.types ++ block.constructors ++ block.recursors
+    val constructors = block.constructors.map(constructor => constructor.name -> constructor).toMap
     for {
       first <- Result.fromOption(block.types.headOption, ReplayError.InvalidStream(StreamProblem.EmptyBlock))
       _ <- unique(exported)
-      types <- Result.traverse(block.types)(inductiveType(_, block))
-      _ <-
-        block.constructors.find(constructor => !block.types.exists(_.constructors.contains(constructor.name))) match {
-          case Some(unlisted) => invalid(StreamProblem.UnlistedConstructor(unlisted.name))
-          case None => Result.Ok(())
-        }
+      types <- Result.traverse(block.types)(inductiveType(_, constructors))
       declaration =
         Declaration.InductiveDeclaration(first.levelParams, first.parameterCount, types.toList, first.isUnsafe)
       admitted <- admit(state, declaration)
-      (next, admission) = admitted
-      _ <- verifyDerived(exported, admission.constants)
-    } yield next
+      _ <- verifyDerived(exported, admitted._2.constants)
+    } yield admitted._1
   }
 
   private def unique(constants: Vector[ConstantInfo]): Result[Unit, ReplayError] = {
-    val names = constants.map(_.name)
-    names.diff(names.distinct).headOption match {
+    Duplicates.first(constants.map(_.name)) match {
       case Some(duplicate) => invalid(StreamProblem.DuplicateConstant(duplicate))
       case None => Result.Ok(())
     }
@@ -153,16 +151,16 @@ final class Replay(config: KernelConfig) {
 
   private def inductiveType(
     inductive: ConstantInfo.Inductive,
-    block: SourceDeclaration.InductiveBlock
+    constructors: Map[Name, ConstantInfo.Constructor]
   ): Result[InductiveType, ReplayError] = {
     Result
       .traverse(inductive.constructors) { name =>
-        block.constructors.find(_.name == name) match {
+        constructors.get(name) match {
           case Some(constructor) => Result.Ok(ConstructorType(name, constructor.tpe))
           case None => invalid(StreamProblem.UnexportedConstructor(name))
         }
       }
-      .map(constructors => InductiveType(inductive.name, inductive.tpe, constructors.toList))
+      .map(listed => InductiveType(inductive.name, inductive.tpe, listed.toList))
   }
 
   /** Every derived constant is exported and equal to the exported one, and nothing else is exported. */

@@ -9,7 +9,6 @@ enum StreamProblem {
   case EmptyBlock
   case DuplicateConstant(constant: Name)
   case UnexportedConstructor(constructor: Name)
-  case UnlistedConstructor(constructor: Name)
   case NotInOwnBlock(definition: Name)
   case IncompleteMutualBlock(missing: List[Name])
 }

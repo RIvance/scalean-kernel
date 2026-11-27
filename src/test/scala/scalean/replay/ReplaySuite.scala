@@ -120,4 +120,29 @@ final class ReplaySuite extends FunSuite {
       Result.Err(ReplayError.Rejected(name("bad"), KernelError.UnknownConstant(name("Missing"))))
     )
   }
+
+  test("a mutual block of unsafe definitions lists each definition once") {
+    def unsafe(dotted: String): SourceDeclaration = {
+      SourceDeclaration.Constant(ConstantInfo.Definition(
+        ConstantVal(name(dotted), Nil, arrow(nat, nat)),
+        lambda("n", nat)(n => n),
+        ReducibilityHints.Opaque,
+        DefinitionSafety.Unsafe,
+        List(name("ping"), name("pong"))
+      ))
+    }
+    assertEquals(
+      replay(natBlock, unsafe("ping"), unsafe("ping"), unsafe("pong")),
+      Result.Err(ReplayError.InvalidStream(StreamProblem.DuplicateConstant(name("ping"))))
+    )
+  }
+
+  test("an exported constructor that no type lists is not derived") {
+    val extra: ConstantInfo.Constructor =
+      natBlock.constructors.head.copy(value = natBlock.constructors.head.value.copy(name = name("Nat.extra")))
+    assertEquals(
+      replay(natBlock.copy(constructors = natBlock.constructors :+ extra)),
+      Result.Err(ReplayError.NotDerived(name("Nat.extra")))
+    )
+  }
 }
