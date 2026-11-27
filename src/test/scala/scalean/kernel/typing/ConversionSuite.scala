@@ -1,8 +1,8 @@
 package scalean.kernel.typing
 
-import munit.{FunSuite, Location}
+import munit.FunSuite
 
-import scalean.kernel.{Admission, Kernel, TestKernel}
+import scalean.kernel.{KernelAssertions, TestKernel}
 import scalean.kernel.Prelude.*
 import scalean.kernel.TermSyntax.*
 import scalean.kernel.contract.{KernelConfig, KernelError}
@@ -11,10 +11,10 @@ import scalean.kernel.term.{Expr, Level}
 import scalean.util.Result
 
 /** Definitional equality, observed through the admission of `Eq.refl` proofs. */
-final class ConversionSuite extends FunSuite {
+final class ConversionSuite extends FunSuite, KernelAssertions {
   private val (function, relation, respects) = (const("f"), const("r"), const("respects"))
 
-  private val context: Environment = List(
+  val context: Environment = List(
     axiom("f", arrow(nat, nat)),
     axiom("P", prop),
     axiom("h₁", const("P")),
@@ -30,33 +30,6 @@ final class ConversionSuite extends FunSuite {
     ),
     definition("two", nat, succ(succ(zero)))
   ).foldLeft(environment)(TestKernel.admit)
-
-  /** Admits `theorem goal : @Eq tpe left right := @Eq.refl tpe left`. */
-  private def reflexivity(
-    left: Expr,
-    right: Expr,
-    tpe: Expr,
-    level: Level,
-    config: KernelConfig = KernelConfig.default
-  ): Result[Admission, KernelError] = {
-    Kernel.add(context, theorem("goal", equality(tpe, left, right, level), refl(tpe, left, level)), config)
-  }
-
-  private def assertConvertible(left: Expr, right: Expr, tpe: Expr = nat, level: Level = one)(using Location): Unit = {
-    reflexivity(left, right, tpe, level) match {
-      case Result.Ok(_) => ()
-      case Result.Err(error) => fail(s"$left and $right are not convertible: $error")
-    }
-  }
-
-  private def assertNotConvertible(left: Expr, right: Expr, tpe: Expr = nat, level: Level = one)(using
-    Location
-  ): Unit = {
-    reflexivity(left, right, tpe, level) match {
-      case Result.Err(KernelError.DeclarationTypeMismatch(_, _, _)) => ()
-      case other => fail(s"$left and $right should not be convertible, got $other")
-    }
-  }
 
   private def successor(n: Expr): Expr = lambda("k", nat)(_ => lambda("r", nat)(_ => succ(n)))
 

@@ -240,4 +240,116 @@ final class InductiveSuite extends FunSuite {
       InductiveError.NestedParameterWithLooseVariables(name("List"))
     )
   }
+
+  test("mutual types with a nested occurrence share one auxiliary block") {
+    val (a, b) = (const("A"), const("B"))
+    val declaration = inductive(
+      Nil,
+      0,
+      inductiveType("A", type0, "A.mk" -> arrow(list(b), a)),
+      inductiveType("B", type0, "B.leaf" -> b, "B.node" -> arrow(a, b))
+    )
+    val admitted = admission(declaration)
+    assertEquals(
+      admitted.constants.map(_.name.toString),
+      Vector("A", "B", "A.mk", "B.leaf", "B.node", "A.rec", "B.rec", "A.rec_1")
+    )
+    val listRecursor = recursorOf(admitted, "A.rec_1")
+    assertEquals((listRecursor.motiveCount, listRecursor.minorCount), (3, 5))
+    assertEquals(listRecursor.all, List(name("A"), name("B")))
+    assertEquals(telescope(listRecursor.tpe).last.tpe, list(b))
+  }
+
+  test("an occurrence nested twice yields an auxiliary type per level, outermost first") {
+    val rose = const("Rose")
+    val admitted =
+      admission(inductive(Nil, 0, inductiveType("Rose", type0, "Rose.node" -> arrow(list(list(rose)), rose))))
+    assertEquals(
+      admitted.constants.map(_.name.toString),
+      Vector("Rose", "Rose.node", "Rose.rec", "Rose.rec_1", "Rose.rec_2")
+    )
+    assertEquals(admitted.environment.inductive(name("Rose")).get.nestedCount, 2)
+    assertEquals(telescope(recursorOf(admitted, "Rose.rec_1").tpe).last.tpe, list(list(rose)))
+    assertEquals(telescope(recursorOf(admitted, "Rose.rec_2").tpe).last.tpe, list(rose))
+    assertEquals(recursorOf(admitted, "Rose.rec_2").rules.map(_.constructor), List(name("List.nil"), name("List.cons")))
+  }
+
+  test("indexed families quantify their motives over the indices") {
+    val vector = (alpha: Expr, length: Expr) => const("Vec")(alpha, length)
+    val declaration = inductive(
+      Nil,
+      1,
+      inductiveType(
+        "Vec",
+        pi("α", type0)(_ => arrow(nat, type0)),
+        "Vec.nil" -> pi("α", type0)(alpha => vector(alpha, zero)),
+        "Vec.cons" -> pi("α", type0) { alpha =>
+          implicitPi("n", nat)(n => pi("head", alpha)(_ => pi("tail", vector(alpha, n))(_ => vector(alpha, succ(n)))))
+        }
+      )
+    )
+    val recursor = recursorOf(admission(declaration), "Vec.rec")
+    assertEquals((recursor.parameterCount, recursor.indexCount, recursor.minorCount), (1, 1, 2))
+    val binders = telescope(recursor.tpe)
+    val (alpha, motive) = (binders(0).toExpr, binders(1).toExpr)
+    assertEquals(binders(1).tpe, pi("n", nat)(n => arrow(vector(alpha, n), sort(u))))
+    val consMinor = implicitPi("n", nat) { n =>
+      pi("head", alpha) { head =>
+        pi("tail", vector(alpha, n)) { tail =>
+          arrow(motive(n, tail), motive(succ(n), const("Vec.cons")(alpha, n, head, tail)))
+        }
+      }
+    }
+    assertEquals(binders(3).tpe, consMinor)
+    assertEquals(recursor.rules.map(_.fieldCount), List(0, 3))
+  }
+
+  test("unsafe blocks skip positivity and are usable only from unsafe declarations") {
+    val bad = const("Loop")
+    val unsafeBlock = Declaration.InductiveDeclaration(
+      Nil,
+      0,
+      List(inductiveType("Loop", type0, "Loop.mk" -> arrow(arrow(bad, nat), bad))),
+      isUnsafe = true
+    )
+    val admitted = admission(unsafeBlock)
+    assert(admitted.environment.inductive(name("Loop")).get.isUnsafe)
+    assertEquals(
+      TestKernel.rejection(admitted.environment, axiom("l", bad)),
+      KernelError.UnsafeReference(name("Loop"))
+    )
+  }
+
+  test("names are fresh and parameters agree") {
+    val tree = const("T")
+    assertEquals(
+      TestKernel.rejection(environment, inductive(Nil, 0, inductiveType("T", type0, "T.a" -> tree, "T.a" -> tree))),
+      KernelError.AlreadyDeclared(name("T.a"))
+    )
+    assertEquals(
+      TestKernel.rejection(environment, inductive(Nil, 0, inductiveType("T", type0, "Nat.zero" -> tree))),
+      KernelError.AlreadyDeclared(name("Nat.zero"))
+    )
+    val withRecursorName = TestKernel.admit(environment, axiom("T.rec", prop))
+    assertEquals(
+      TestKernel.rejection(withRecursorName, inductive(Nil, 0, inductiveType("T", type0, "T.a" -> tree))),
+      KernelError.AlreadyDeclared(name("T.rec"))
+    )
+    assertEquals(
+      invalid(inductive(Nil, 2, inductiveType("T", arrow(nat, type0)))),
+      InductiveError.ParameterCountMismatch(name("T"))
+    )
+    assertEquals(
+      invalid(inductive(
+        Nil,
+        2,
+        inductiveType("T", arrow(nat, arrow(nat, type0)), "T.a" -> pi("n", nat)(n => tree(n)))
+      )),
+      InductiveError.NonUniformOccurrence(name("T.a"), name("T"))
+    )
+    assertEquals(
+      TestKernel.rejection(environment, inductive(Nil, 0, inductiveType("T", sort(u)))),
+      KernelError.UndeclaredLevelParameter(name("u"))
+    )
+  }
 }

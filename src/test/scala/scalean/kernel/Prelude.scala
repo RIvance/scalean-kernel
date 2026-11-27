@@ -57,6 +57,13 @@ object Prelude {
 
   def list(element: Expr, level: Level = Level.Zero): Expr = const("List", level)(element)
 
+  /** `[e₁, …, eₙ]` at a type of `Type`. */
+  def listOf(element: Expr, entries: Expr*): Expr = {
+    entries.foldRight(const("List.nil", Level.Zero)(element))(const("List.cons", Level.Zero)(element, _, _))
+  }
+
+  def character(codePoint: Int): Expr = const("Char.ofNat")(natural(codePoint))
+
   /** `Nat.rec` into `Nat`: `natRecursion(z, s, n)` with `s : Nat → Nat → Nat`. */
   def natRecursion(zeroCase: Expr, succCase: Expr, major: Expr): Expr = {
     const("Nat.rec", one)(lambda("n", nat)(_ => nat), zeroCase, succCase, major)
@@ -101,6 +108,12 @@ object Prelude {
           pi("head", alpha)(_ => pi("tail", const("List", u)(alpha))(_ => const("List", u)(alpha)))
         }
       )
+    ),
+    inductive(Nil, 0, inductiveType("Char", type0, "Char.ofNat" -> arrow(nat, const("Char")))),
+    inductive(
+      Nil,
+      0,
+      inductiveType("String", type0, "String.ofList" -> pi("data", list(const("Char")))(_ => const("String")))
     ),
     definition(
       "Nat.add",
