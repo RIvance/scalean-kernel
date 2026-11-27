@@ -2,7 +2,8 @@ package scalean.kernel.inductive
 
 import munit.FunSuite
 
-import scalean.kernel.{Admission, TestKernel}
+import scalean.kernel.TestKernel
+import scalean.kernel.contract.Admission
 import scalean.kernel.Prelude.*
 import scalean.kernel.TermSyntax.*
 import scalean.kernel.contract.{InductiveError, KernelError}

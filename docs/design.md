@@ -62,10 +62,10 @@ configuration.
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `scalean.util` | `Result`, `Memo` | — |
+| `scalean.util` | `Result`, `Memo`, `Duplicates` | — |
 | `scalean.kernel.term` | Names, natural numbers, levels, literals, terms and their operations | `util` |
 | `scalean.kernel.environment` | Constants, declarations, the environment | `kernel.term` |
-| `scalean.kernel.contract` | What every kernel operation shares: `KernelError`, `KernelConfig`, `KernelScope` | `kernel.term`, `util` |
+| `scalean.kernel.contract` | What every kernel operation shares: `Admission`, `Admissibility`, `KernelError`, `KernelConfig`, `KernelScope` | `kernel.environment`, `kernel.term`, `util` |
 | `scalean.kernel.quotient` | The quotient package | `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.typing` | Checking sessions: inference, reduction, conversion, literal extensions | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.inductive` | Inductive declarations and their recursors | `kernel.typing` |
@@ -278,7 +278,9 @@ object Kernel {
 final case class Admission(environment: Environment, constants: Vector[ConstantInfo])
 ```
 
-`Admission.constants` lists what the declaration added: for an inductive declaration its types,
+`Admission` belongs to `scalean.kernel.contract`, with `Admissibility`, the checks every admission
+shares: fresh names, distinct universe parameters, closed terms. `Admission.constants` lists what
+the declaration added: for an inductive declaration its types,
 then their constructors, then the recursors (those of auxiliary types last).
 
 `KernelConfig` holds the options of the kernel, each documented with its default: the bound on the

@@ -2,7 +2,7 @@ package scalean.kernel.inductive
 
 import scala.annotation.tailrec
 
-import scalean.kernel.contract.{InductiveError, KernelConfig, KernelError, KernelScope}
+import scalean.kernel.contract.{Admissibility, InductiveError, KernelConfig, KernelError, KernelScope}
 import scalean.kernel.environment.{
   ConstantInfo,
   ConstantVal,
@@ -49,13 +49,13 @@ final private[inductive] class MutualBlock(
   def admit(): BlockConstants = {
     val shape = checkTypes()
     val inductives = inductiveConstants(shape)
-    val withTypes = InductiveDeclarations.declare(base, inductives)
+    val withTypes = Admissibility.declare(base, inductives)
     checkConstructors(shape, withTypes)
     val constructors = constructorConstants
-    val withConstructors = InductiveDeclarations.declare(withTypes, constructors)
+    val withConstructors = Admissibility.declare(withTypes, constructors)
     val premises = recursorPremises(shape, session(withConstructors, levelParams))
     val recursors = recursorConstants(shape, premises)
-    checkRecursors(shape, premises, recursors, InductiveDeclarations.declare(withConstructors, recursors))
+    checkRecursors(shape, premises, recursors, Admissibility.declare(withConstructors, recursors))
     BlockConstants(inductives, constructors, recursors)
   }
 

@@ -39,6 +39,12 @@ enum DefinitionSafety {
   case Unsafe, Safe, Partial
 }
 
+object DefinitionSafety {
+
+  /** The mode in which a declaration that is unsafe or not is checked. */
+  def of(isUnsafe: Boolean): DefinitionSafety = if isUnsafe then Unsafe else Safe
+}
+
 enum QuotientKind {
   case Type, Constructor, Lift, Induction
 }

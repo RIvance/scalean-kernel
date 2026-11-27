@@ -2,7 +2,7 @@ package scalean.kernel.inductive
 
 import scala.annotation.tailrec
 
-import scalean.kernel.contract.{KernelConfig, KernelScope}
+import scalean.kernel.contract.{Admissibility, KernelConfig, KernelScope}
 import scalean.kernel.environment.{ConstantInfo, ConstantVal, Declaration, DefinitionSafety, Environment, RecursorRule}
 import scalean.kernel.term.{BinderKind, Expr, KnownNames, Local, LocalSupply, Name}
 import scalean.kernel.typing.TypeChecker
@@ -61,7 +61,7 @@ final private[inductive] class NestedRestoration(
       }
     val recursors = constants.recursors.map(restoreRecursor)
     val restored = inductives ++ constructors ++ recursors
-    val extended = InductiveDeclarations.declare(environment, restored)
+    val extended = Admissibility.declare(environment, restored)
     checkNestedOccurrences(extended)
     checkRestored(extended, constructors, recursors)
     restored

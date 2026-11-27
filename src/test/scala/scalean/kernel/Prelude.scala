@@ -1,7 +1,7 @@
 package scalean.kernel
 
 import scalean.kernel.TermSyntax.*
-import scalean.kernel.contract.{KernelConfig, KernelError}
+import scalean.kernel.contract.{Admission, KernelConfig, KernelError}
 import scalean.kernel.environment.{Declaration, Environment}
 import scalean.kernel.term.{Expr, Level}
 import scalean.util.Result

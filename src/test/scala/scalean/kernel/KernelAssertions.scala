@@ -4,7 +4,7 @@ import munit.{FunSuite, Location}
 
 import scalean.kernel.Prelude.*
 import scalean.kernel.TermSyntax.*
-import scalean.kernel.contract.{KernelConfig, KernelError, KernelScope}
+import scalean.kernel.contract.{Admission, KernelConfig, KernelError, KernelScope}
 import scalean.kernel.environment.{DefinitionSafety, Environment}
 import scalean.kernel.term.{Expr, Level, LocalSupply}
 import scalean.kernel.typing.TypeChecker

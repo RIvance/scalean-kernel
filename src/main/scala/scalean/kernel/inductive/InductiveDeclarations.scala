@@ -1,7 +1,7 @@
 package scalean.kernel.inductive
 
-import scalean.kernel.contract.{InductiveError, KernelConfig, KernelError, KernelScope}
-import scalean.kernel.environment.{ConstantInfo, ConstructorType, Declaration, Environment}
+import scalean.kernel.contract.{Admissibility, Admission, InductiveError, KernelConfig, KernelError, KernelScope}
+import scalean.kernel.environment.{ConstructorType, Declaration, Environment}
 import scalean.kernel.term.{Expr, KnownNames, Level, LocalSupply, Name, Search}
 
 /**
@@ -11,13 +11,13 @@ import scalean.kernel.term.{Expr, KnownNames, Level, LocalSupply, Name, Search}
  */
 object InductiveDeclarations {
 
-  /** The constants the declaration adds: its types, then their constructors, then the recursors. */
+  /** The declaration's constants: its types, then their constructors, then the recursors. */
   def admit(
     environment: Environment,
     declaration: Declaration.InductiveDeclaration,
     config: KernelConfig,
     locals: LocalSupply
-  )(using scope: KernelScope): Vector[ConstantInfo] = {
+  )(using scope: KernelScope): Admission = {
     checkSyntax(declaration)
     val block = NestedElimination(environment, declaration, locals).eliminate()
     val constants = MutualBlock(
@@ -30,18 +30,11 @@ object InductiveDeclarations {
       declaration.isUnsafe,
       block.auxiliaries.size
     ).admit()
-    if block.auxiliaries.isEmpty then constants.all
-    else NestedRestoration(environment, config, locals, declaration, block).restore(constants)
-  }
-
-  /** The environment extended by constants whose names it does not declare (`check_name`, then `add_core`). */
-  private[inductive] def declare(environment: Environment, constants: Iterable[ConstantInfo])(using
-    scope: KernelScope
-  ): Environment = {
-    constants.foldLeft(environment) { (extended, constant) =>
-      if extended.contains(constant.name) then scope.fail(KernelError.AlreadyDeclared(constant.name))
-      extended.add(constant)
+    val added = {
+      if block.auxiliaries.isEmpty then constants.all
+      else NestedRestoration(environment, config, locals, declaration, block).restore(constants)
     }
+    Admission(environment.addAll(added), added)
   }
 
   private def invalid(error: InductiveError)(using scope: KernelScope): Nothing = {
@@ -55,14 +48,12 @@ object InductiveDeclarations {
   private def checkSyntax(declaration: Declaration.InductiveDeclaration)(using scope: KernelScope): Unit = {
     val first = declaration.types.headOption.getOrElse(invalid(InductiveError.EmptyBlock))
     if declaration.parameterCount < 0 then invalid(InductiveError.ParameterCountMismatch(first.name))
-    declaration.levelParams.diff(declaration.levelParams.distinct).headOption.foreach { duplicate =>
-      scope.fail(KernelError.DuplicateLevelParameter(duplicate))
-    }
+    Admissibility.ensureDistinct(declaration.levelParams)
     val constructors = declaration.types.flatMap(_.constructors)
     val terms = declaration.types.map(inductiveType => inductiveType.name -> inductiveType.tpe) ++
       constructors.map(constructor => constructor.name -> constructor.tpe)
     terms.foreach { (name, term) =>
-      if term.hasFreeVariables then scope.fail(KernelError.FreeVariables(name))
+      Admissibility.ensureClosed(name, term)
       if mentionsAuxiliaryName(term) then invalid(InductiveError.ReservedNestedPrefix(name))
     }
     constructors.foreach { constructor =>

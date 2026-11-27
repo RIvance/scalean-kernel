@@ -1,6 +1,7 @@
 package scalean.replay
 
-import scalean.kernel.{Admission, Kernel}
+import scalean.kernel.Kernel
+import scalean.kernel.contract.Admission
 import scalean.kernel.contract.KernelConfig
 import scalean.kernel.environment.{
   ConstantInfo,

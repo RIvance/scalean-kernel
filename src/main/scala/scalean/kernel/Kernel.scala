@@ -1,15 +1,12 @@
 package scalean.kernel
 
-import scalean.kernel.contract.{KernelConfig, KernelError, KernelScope, MutualDefinitionError}
+import scalean.kernel.contract.{Admissibility, Admission, KernelConfig, KernelError, KernelScope, MutualDefinitionError}
 import scalean.kernel.environment.{ConstantInfo, Declaration, DefinitionSafety, Environment}
 import scalean.kernel.inductive.InductiveDeclarations
 import scalean.kernel.quotient.Quotient
 import scalean.kernel.term.{Expr, LocalSupply}
 import scalean.kernel.typing.TypeChecker
-import scalean.util.Result
-
-/** The environment extended by a declaration, and the constants the declaration added, in order. */
-final case class Admission(environment: Environment, constants: Vector[ConstantInfo])
+import scalean.util.{Duplicates, Result}
 
 /** Admission of declarations: the kernel's single entry point. */
 object Kernel {
@@ -23,41 +20,34 @@ object Kernel {
         case Declaration.OpaqueDeclaration(opaque) => admission.opaque(opaque)
         case Declaration.MutualDefinitionDeclaration(definitions) => admission.mutualDefinitions(definitions)
         case Declaration.QuotientDeclaration => admission.quotient()
-        case inductive: Declaration.InductiveDeclaration => {
-          val constants = InductiveDeclarations.admit(environment, inductive, config, admission.locals)
-          Admission(environment.addAll(constants), constants)
-        }
+        case inductive: Declaration.InductiveDeclaration => admission.inductive(inductive)
       }
     }
   }
 }
 
-/** The checks of one declaration against `environment` (the reference's `environment::add_*`). */
-final private case class DeclarationAdmission(environment: Environment, config: KernelConfig, locals: LocalSupply)(
+/**
+ * The checks of one declaration against `environment` (the reference's `environment::add_*`).
+ * One admission serves one declaration; its locals never outlive it.
+ */
+final private class DeclarationAdmission(environment: Environment, config: KernelConfig, locals: LocalSupply)(
   using scope: KernelScope
 ) {
-  private def session(in: Environment, safety: DefinitionSafety, constant: ConstantInfo): TypeChecker = {
-    TypeChecker(in, config, locals, safety, constant.levelParams)
-  }
-
-  /** Admitted constants are closed: a free variable has no meaning outside the declaration it came from. */
-  private def ensureClosed(constant: ConstantInfo, term: Expr): Unit = {
-    if term.hasFreeVariables then scope.fail(KernelError.FreeVariables(constant.name))
+  private def session(snapshot: Environment, safety: DefinitionSafety, constant: ConstantInfo): TypeChecker = {
+    TypeChecker(snapshot, config, locals, safety, constant.levelParams)
   }
 
   /** The name is fresh, the universe parameters are distinct, and the type is a closed type. */
   private def checkHeader(constant: ConstantInfo, checker: TypeChecker): Unit = {
-    if environment.contains(constant.name) then scope.fail(KernelError.AlreadyDeclared(constant.name))
-    constant.levelParams.diff(constant.levelParams.distinct).headOption.foreach { duplicate =>
-      scope.fail(KernelError.DuplicateLevelParameter(duplicate))
-    }
-    ensureClosed(constant, constant.tpe)
+    Admissibility.ensureFresh(environment, constant.name)
+    Admissibility.ensureDistinct(constant.levelParams)
+    Admissibility.ensureClosed(constant.name, constant.tpe)
     checker.ensureSort(checker.check(constant.tpe))
   }
 
   /** The value is closed and its type is the declared type. */
   private def checkValue(constant: ConstantInfo, value: Expr, checker: TypeChecker): Unit = {
-    ensureClosed(constant, value)
+    Admissibility.ensureClosed(constant.name, value)
     val valueType = checker.check(value)
     if !checker.isDefEq(valueType, constant.tpe) then {
       scope.fail(KernelError.DeclarationTypeMismatch(constant.name, constant.tpe, valueType))
@@ -68,8 +58,7 @@ final private case class DeclarationAdmission(environment: Environment, config: 
     Admission(environment.addAll(constants), constants.toVector)
 
   def axiom(axiom: ConstantInfo.Axiom): Admission = {
-    val safety = if axiom.isUnsafe then DefinitionSafety.Unsafe else DefinitionSafety.Safe
-    checkHeader(axiom, session(environment, safety, axiom))
+    checkHeader(axiom, session(environment, DefinitionSafety.of(axiom.isUnsafe), axiom))
     admitted(axiom)
   }
 
@@ -111,9 +100,9 @@ final private case class DeclarationAdmission(environment: Environment, config: 
     if first.safety == DefinitionSafety.Safe then invalid(MutualDefinitionError.SafeDefinitions)
     if definitions.exists(_.safety != first.safety) then invalid(MutualDefinitionError.MixedSafety)
     if definitions.exists(_.levelParams != first.levelParams) then invalid(MutualDefinitionError.MixedLevelParameters)
-    definitions.map(_.name).diff(definitions.map(_.name).distinct).headOption.foreach { duplicate =>
+    Duplicates.first(definitions.map(_.name)).foreach(duplicate =>
       invalid(MutualDefinitionError.DuplicateName(duplicate))
-    }
+    )
     val headers = session(environment, first.safety, first)
     definitions.foreach(checkHeader(_, headers))
     val extended = environment.addAll(definitions)
@@ -124,15 +113,18 @@ final private case class DeclarationAdmission(environment: Environment, config: 
 
   /** The quotient package, once `Eq` is declared as it presupposes. */
   def quotient(): Admission = {
-    if environment.isQuotientDeclared then Admission(environment, Vector.empty)
-    else {
+    if environment.isQuotientDeclared then {
+      Admission(environment, Vector.empty)
+    } else {
       Quotient.checkPrerequisite(environment).foreach(error =>
         scope.fail(KernelError.InvalidQuotientPrerequisite(error))
       )
-      Quotient.constants.find(constant => environment.contains(constant.name)).foreach { taken =>
-        scope.fail(KernelError.AlreadyDeclared(taken.name))
-      }
-      Admission(environment.addAll(Quotient.constants).withQuotientDeclared, Quotient.constants.toVector)
+      val declared = Admissibility.declare(environment, Quotient.constants)
+      Admission(declared.withQuotientDeclared, Quotient.constants.toVector)
     }
+  }
+
+  def inductive(declaration: Declaration.InductiveDeclaration): Admission = {
+    InductiveDeclarations.admit(environment, declaration, config, locals)
   }
 }
