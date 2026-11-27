@@ -34,6 +34,9 @@ trait Conversion { self: TypeChecker =>
   /** A comparison step that decided the question, or not. */
   private enum Outcome {
     case Equal, Different, Undecided
+
+    /** This outcome if it decides the question, otherwise `other`. */
+    def orElse(other: => Outcome): Outcome = if this == Undecided then other else this
   }
 
   private def outcome(equal: Boolean): Outcome = if equal then Outcome.Equal else Outcome.Different
@@ -203,16 +206,16 @@ trait Conversion { self: TypeChecker =>
     (deltaHead(left), deltaHead(right)) match {
       case (None, None) => None
       case (Some(_), None) => {
-        Some(reducedProjectionApplication(right).fold(DeltaStep.Unfolded(unfold(left), right))(DeltaStep.Unfolded(
-          left,
-          _
-        )))
+        reducedProjectionApplication(right) match {
+          case Some(reduced) => Some(DeltaStep.Unfolded(left, reduced))
+          case None => Some(DeltaStep.Unfolded(unfold(left), right))
+        }
       }
       case (None, Some(_)) => {
-        Some(reducedProjectionApplication(left).fold(DeltaStep.Unfolded(left, unfold(right)))(DeltaStep.Unfolded(
-          _,
-          right
-        )))
+        reducedProjectionApplication(left) match {
+          case Some(reduced) => Some(DeltaStep.Unfolded(reduced, right))
+          case None => Some(DeltaStep.Unfolded(left, unfold(right)))
+        }
       }
       case (Some(leftDefinition), Some(rightDefinition)) => {
         ReducibilityHints.unfoldingOrder(leftDefinition.hints, rightDefinition.hints) match {
@@ -265,12 +268,12 @@ trait Conversion { self: TypeChecker =>
   @tailrec
   private def projectionsEqual(left: Expr, right: Expr, structureName: Name, fieldIndex: Int): Boolean = {
     def projectedOrCompared(leftStruct: Expr, rightStruct: Expr): Boolean = {
-      val fields = projectConstructor(
-        leftStruct,
-        structureName,
-        fieldIndex
-      ).zip(projectConstructor(rightStruct, structureName, fieldIndex))
-      fields.fold(isDefEqCore(leftStruct, rightStruct))(isDefEqCore)
+      val leftField = projectConstructor(leftStruct, structureName, fieldIndex)
+      val rightField = projectConstructor(rightStruct, structureName, fieldIndex)
+      leftField.zip(rightField) match {
+        case Some((leftValue, rightValue)) => isDefEqCore(leftValue, rightValue)
+        case None => isDefEqCore(leftStruct, rightStruct)
+      }
     }
     deltaStep(left, right) match {
       case None => projectedOrCompared(left, right)
@@ -308,10 +311,7 @@ trait Conversion { self: TypeChecker =>
         etaEqual(right, left) ||
         structureEtaEqual(left, right) ||
         structureEtaEqual(right, left) ||
-        decide(stringLiteralEqual(
-          left,
-          right
-        ).orElse(stringLiteralEqual(right, left)).fold(Outcome.Undecided)(outcome)) {
+        decide(stringLiteralEqual(left, right).orElse(stringLiteralEqual(right, left))) {
           unitLikeEqual(left, right)
         }
     }
@@ -361,12 +361,12 @@ trait Conversion { self: TypeChecker =>
   }
 
   /** A string literal against a `String.ofList` application: the literal's constructor form. */
-  private def stringLiteralEqual(literal: Expr, other: Expr): Option[Boolean] = (literal, other) match {
+  private def stringLiteralEqual(literal: Expr, other: Expr): Outcome = (literal, other) match {
     case (Expr.Lit(stringLiteral: Literal.StringValue), Expr.App(function, _))
     if function.isConstantOf(KnownNames.stringOfList) => {
-      Some(isDefEqCore(whnf(stringLiteral.constructorForm), other))
+      outcome(isDefEqCore(whnf(stringLiteral.constructorForm), other))
     }
-    case _ => None
+    case _ => Outcome.Undecided
   }
 
   /** Terms of a structure type whose constructor has no fields are equal when their types are. */
