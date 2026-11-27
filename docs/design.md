@@ -212,8 +212,9 @@ operation touches (by the derived properties) is its own result; a node reached 
 binder depth reuses its result; a node whose children are unchanged is kept. `Expr.pis` and
 `Expr.lambdas` close a telescope of locals with binders; a `let`-bound local becomes a `let`.
 Queries are traversals of the same kind: `existsSubterm`, and `collect`, a top-down search whose
-selector finds a value at a subterm, skips it, or descends, yielding the findings in traversal
-order (function before argument, domain before body).
+selector finds a value at a subterm, skips it, or descends. A search visits each node once per
+binder depth and yields the findings in the order of their first occurrence (function before
+argument, domain before body), so their number is bounded by the nodes of the DAG, not its paths.
 
 **Type annotations.** `consumeTypeAnnotations` removes `optParam α d`, `autoParam α t`,
 `outParam α` and `semiOutParam α` at the head, repeatedly, as Lean's `Expr.consumeTypeAnnotations`
