@@ -197,7 +197,10 @@ closed, so locals never outlive their declaration.
 
 - `looseBVarRange`: one more than the largest loose bound-variable index, zero for a closed term;
 - `hasFreeVariables`, `hasLevelParams`;
-- `structuralHash`, consistent with equality.
+- `structuralHash`, a 64-bit hash consistent with equality. Along a chain of applications each
+  node's hash is one fixed function of the hash below it, and an iterated b-bit function repeats
+  after about 2^(b/2) steps; past that point every node collides with an earlier one and equality
+  checks walk the chain. 64 bits put that point beyond any term that fits in memory.
 
 **Equality is alpha-equivalence**: structure with binder names and binder information ignored, as
 in Lean's `Expr.eqv`. One comparison decides each pair of nodes once.

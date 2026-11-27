@@ -71,20 +71,35 @@ enum Expr {
     case _ => children.exists(_.hasLevelParams)
   }
 
-  /** A hash consistent with alpha-equivalence. */
-  lazy val structuralHash: Int = this match {
+  /**
+   * A 64-bit hash consistent with alpha-equivalence. Equality compares hashes before structure, so
+   * distinct terms with equal hashes cost a structural comparison. Along a chain of applications,
+   * each node's hash is one fixed function of the hash of the node below it, and a function
+   * iterated on b-bit values repeats after about 2^(b/2) steps: from there on, every node of the
+   * chain collides with an earlier one, and each comparison of such nodes walks the chain. With
+   * 32 bits that happens within tens of thousands of nodes; with 64 bits it lies beyond any term
+   * that fits in memory. Each half is a MurmurHash3 hash, seeded by the node kind, of the full
+   * hashes of the children.
+   */
+  lazy val structuralHash: Long = this match {
     case BVar(index) => hashOf(index)
-    case FVar(local) => hashOf(local.id)
-    case Sort(level) => hashOf(level)
-    case Const(name, levels) => hashOf(name, levels)
-    case Lit(literal) => hashOf(literal)
-    case Projection(structureName, fieldIndex, struct) => hashOf(structureName, fieldIndex, struct.structuralHash)
-    case _ => hashOf(children.map(_.structuralHash)*)
+    case FVar(local) => hashOf(local.id.##)
+    case Sort(level) => hashOf(level.##)
+    case Const(name, levels) => hashOf(name.##, levels.##)
+    case Lit(literal) => hashOf(literal.##)
+    case Projection(structureName, fieldIndex, struct) => hashOf(structureName.## +: fieldIndex +: halves(struct)*)
+    case _ => hashOf(children.flatMap(halves)*)
   }
 
-  private def hashOf(parts: Any*): Int = MurmurHash3.orderedHash(parts, ordinal)
+  private def halves(child: Expr): List[Int] = List((child.structuralHash >>> 32).toInt, child.structuralHash.toInt)
 
-  override def hashCode: Int = structuralHash
+  private def hashOf(parts: Int*): Long = {
+    val high = MurmurHash3.orderedHash(parts, ordinal)
+    val low = MurmurHash3.orderedHash(parts, ~ordinal)
+    (high.toLong << 32) | Integer.toUnsignedLong(low)
+  }
+
+  override def hashCode: Int = java.lang.Long.hashCode(structuralHash)
 
   override def equals(other: Any): Boolean = other match {
     case that: Expr => (this eq that) || (structuralHash == that.structuralHash && AlphaEquivalence.equal(this, that))
