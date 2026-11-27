@@ -2,21 +2,13 @@ package scalean.kernel.term
 
 import scalean.util.Memo
 
-/**
- * A node of one input DAG at a binder depth. Within one traversal, a node is identified by its
- * identity: distinct but equal nodes may differ in binder names, which a rewrite preserves.
- */
-final private class NodeAtDepth(val node: Expr, val depth: Int) {
-  override def equals(other: Any): Boolean = other match {
-    case that: NodeAtDepth => (node eq that.node) && depth == that.depth
-    case _ => false
-  }
-
-  override def hashCode: Int = 31 * System.identityHashCode(node) + depth
-}
-
 /** Substitution, abstraction and the traversals they are built from. */
 private[term] object Binding {
+
+  /** A node of one input DAG at a binder depth: what one step of a traversal visits. */
+  private type NodeAtDepth = (Identity, Int)
+
+  private def nodeAt(node: Expr, depth: Int): NodeAtDepth = (Identity(node), depth)
 
   /**
    * Rewrites `term` top-down. `rule(subterm, depth)` decides a subterm outright or returns `None`
@@ -28,7 +20,7 @@ private[term] object Binding {
     val rewritten = Memo[NodeAtDepth, Expr]()
 
     def visit(subterm: Expr, depth: Int): Expr = {
-      rule(subterm, depth).getOrElse(rewritten(NodeAtDepth(subterm, depth))(descend(subterm, depth)))
+      rule(subterm, depth).getOrElse(rewritten(nodeAt(subterm, depth))(descend(subterm, depth)))
     }
 
     def descend(subterm: Expr, depth: Int): Expr = subterm match {
@@ -67,13 +59,8 @@ private[term] object Binding {
     val examined = Memo[NodeAtDepth, Boolean]()
 
     def visit(subterm: Expr, depth: Int): Boolean = {
-      test(subterm, depth).getOrElse(examined(NodeAtDepth(subterm, depth)) {
-        subterm match {
-          case Expr.Lambda(_, domain, body, _) => visit(domain, depth) || visit(body, depth + 1)
-          case Expr.Pi(_, domain, body, _) => visit(domain, depth) || visit(body, depth + 1)
-          case Expr.Let(_, tpe, value, body) => visit(tpe, depth) || visit(value, depth) || visit(body, depth + 1)
-          case _ => subterm.children.exists(visit(_, depth))
-        }
+      test(subterm, depth).getOrElse(examined(nodeAt(subterm, depth)) {
+        subterm.childrenUnderBinders.exists((child, binders) => visit(child, depth + binders))
       })
     }
 
@@ -90,7 +77,7 @@ private[term] object Binding {
     val searched = Memo[NodeAtDepth, Unit]()
 
     def visit(subterm: Expr, depth: Int, found: Vector[A]): Vector[A] = {
-      val node = NodeAtDepth(subterm, depth)
+      val node = nodeAt(subterm, depth)
       if searched.contains(node) then {
         found
       } else {
@@ -99,8 +86,8 @@ private[term] object Binding {
           case Search.Found(value) => found :+ value
           case Search.Skip => found
           case Search.Descend => {
-            subterm.childrenUnderBinders.foldLeft(found) { (accumulated, child) =>
-              visit(child._1, depth + child._2, accumulated)
+            subterm.childrenUnderBinders.foldLeft(found) { case (accumulated, (child, binders)) =>
+              visit(child, depth + binders, accumulated)
             }
           }
         }
@@ -110,88 +97,87 @@ private[term] object Binding {
     visit(term, 0, Vector.empty)
   }
 
+  /**
+   * Rewrites the loose bound variables at or above `start`, counted outside the binders crossed:
+   * `replace(index, depth)` is the term for `#index` met under `depth` binders. Subterms without
+   * such variables are kept.
+   */
+  private def mapLooseBVars(term: Expr, start: Int)(replace: (Int, Int) => Expr): Expr = {
+    rewrite(term) { (subterm, depth) =>
+      if subterm.looseBVarRange <= start + depth then {
+        Some(subterm)
+      } else {
+        subterm match {
+          case Expr.BVar(index) => Some(replace(index, depth))
+          case _ => None
+        }
+      }
+    }
+  }
+
   /** A substituted value lands under `depth` binders, so its own loose variables shift by `depth`. */
   def instantiate(term: Expr, values: IndexedSeq[Expr], reversed: Boolean): Expr = {
-    if values.isEmpty then term
-    else
-      rewrite(term) { (subterm, depth) =>
-        if subterm.looseBVarRange <= depth then Some(subterm)
-        else
-          subterm match {
-            case Expr.BVar(index) => {
-              val position = index - depth
-              if position < values.size then {
-                Some(lift(if reversed then values(values.size - 1 - position) else values(position), 0, depth))
-              } else {
-                Some(Expr.BVar(index - values.size))
-              }
-            }
-            case _ => None
-          }
+    if values.isEmpty then {
+      term
+    } else {
+      mapLooseBVars(term, 0) { (index, depth) =>
+        val position = index - depth
+        if position < values.size then
+          shift(values(if reversed then values.size - 1 - position else position), 0, depth)
+        else Expr.BVar(index - values.size)
       }
+    }
   }
 
-  def lift(term: Expr, start: Int, amount: Int): Expr = {
-    if amount == 0 then term
-    else
-      rewrite(term) { (subterm, depth) =>
-        if subterm.looseBVarRange <= start + depth then Some(subterm)
-        else
-          subterm match {
-            case Expr.BVar(index) => Some(Expr.BVar(index + amount))
-            case _ => None
-          }
-      }
-  }
-
-  def lower(term: Expr, start: Int, amount: Int): Expr = {
-    if amount == 0 then term
-    else
-      rewrite(term) { (subterm, depth) =>
-        if subterm.looseBVarRange <= start + depth then Some(subterm)
-        else
-          subterm match {
-            case Expr.BVar(index) => Some(Expr.BVar(index - amount))
-            case _ => None
-          }
-      }
+  /** Adds `amount`, which may be negative, to the loose bound variables at or above `start`. */
+  def shift(term: Expr, start: Int, amount: Int): Expr = {
+    if amount == 0 then term else mapLooseBVars(term, start)((index, _) => Expr.BVar(index + amount))
   }
 
   def abstractOver(term: Expr, locals: Seq[Local]): Expr = {
     val positions = locals.zipWithIndex.toMap
     rewrite(term) { (subterm, depth) =>
-      if !subterm.hasFreeVariables then Some(subterm)
-      else
+      if !subterm.hasFreeVariables then {
+        Some(subterm)
+      } else {
         subterm match {
-          case Expr.FVar(local) =>
+          case Expr.FVar(local) => {
             Some(positions.get(local).fold(subterm)(index => Expr.BVar(depth + locals.size - 1 - index)))
+          }
           case _ => None
         }
+      }
     }
   }
 
   def instantiateLevelParams(term: Expr, substitution: LevelSubstitution): Expr = {
-    if substitution.isEmpty then term
-    else
+    if substitution.isEmpty then {
+      term
+    } else {
       rewrite(term) { (subterm, _) =>
-        if !subterm.hasLevelParams then Some(subterm)
-        else
+        if !subterm.hasLevelParams then {
+          Some(subterm)
+        } else {
           subterm match {
             case Expr.Sort(level) => Some(Expr.Sort(level.instantiate(substitution)))
             case Expr.Const(name, levels) => Some(Expr.Const(name, levels.map(_.instantiate(substitution))))
             case _ => None
           }
+        }
       }
+    }
   }
 
   def hasLooseBVar(term: Expr, index: Int): Boolean = {
     exists(term) { (subterm, depth) =>
-      if subterm.looseBVarRange <= index + depth then Some(false)
-      else
+      if subterm.looseBVarRange <= index + depth then {
+        Some(false)
+      } else {
         subterm match {
           case Expr.BVar(found) => Some(found == index + depth)
           case _ => None
         }
+      }
     }
   }
 

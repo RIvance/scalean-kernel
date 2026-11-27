@@ -21,13 +21,15 @@ enum Name {
 
   /** Replaces the prefix `from` by `to`; a name without that prefix is returned unchanged. */
   def replacePrefix(from: Name, to: Name): Name = {
-    if this == from then to
-    else
+    if this == from then {
+      to
+    } else {
       this match {
         case Name.Str(prefix, segment) => Name.Str(prefix.replacePrefix(from, to), segment)
         case Name.Num(prefix, segment) => Name.Num(prefix.replacePrefix(from, to), segment)
         case Name.Anonymous => this
       }
+    }
   }
 
   /** Lean's `append_after(suffix)`: the suffix appended to the last string segment. */

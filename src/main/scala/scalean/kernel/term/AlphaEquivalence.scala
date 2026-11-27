@@ -2,16 +2,6 @@ package scalean.kernel.term
 
 import scalean.util.Memo
 
-/** Two nodes compared within one equality check, identified by their identities. */
-final private class NodePair(val left: Expr, val right: Expr) {
-  override def equals(other: Any): Boolean = other match {
-    case that: NodePair => (left eq that.left) && (right eq that.right)
-    case _ => false
-  }
-
-  override def hashCode: Int = 31 * System.identityHashCode(left) + System.identityHashCode(right)
-}
-
 /**
  * Alpha-equivalence of terms: structural equality ignoring binder names and binder information.
  * Each pair of nodes is decided once per check, so equal DAGs are compared node by node rather
@@ -19,13 +9,13 @@ final private class NodePair(val left: Expr, val right: Expr) {
  */
 private[term] object AlphaEquivalence {
   def equal(left: Expr, right: Expr): Boolean = {
-    val decided = Memo[NodePair, Boolean]()
+    val decided = Memo[(Identity, Identity), Boolean]()
 
     def same(left: Expr, right: Expr): Boolean = {
       (left eq right) || (
         left.structuralHash == right.structuralHash &&
         left.looseBVarRange == right.looseBVarRange &&
-        decided(NodePair(left, right))(compare(left, right))
+        decided((Identity(left), Identity(right)))(compare(left, right))
       )
     }
 

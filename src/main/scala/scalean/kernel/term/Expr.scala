@@ -170,9 +170,9 @@ enum Expr {
   /** Replaces `locals(i)` by `#(d+n-1-i)` under `d` binders: the inverse of `instantiateReversed`. */
   def abstractOver(locals: Seq[Local]): Expr = Binding.abstractOver(this, locals)
 
-  def liftLooseBVars(start: Int, amount: Int): Expr = Binding.lift(this, start, amount)
+  def liftLooseBVars(start: Int, amount: Int): Expr = Binding.shift(this, start, amount)
 
-  def lowerLooseBVars(start: Int, amount: Int): Expr = Binding.lower(this, start, amount)
+  def lowerLooseBVars(start: Int, amount: Int): Expr = Binding.shift(this, start, -amount)
 
   def hasLooseBVar(index: Int): Boolean = Binding.hasLooseBVar(this, index)
 
