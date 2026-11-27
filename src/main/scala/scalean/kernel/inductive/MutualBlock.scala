@@ -62,7 +62,7 @@ final private[inductive] class MutualBlock(
   private def fail(error: InductiveError): Nothing = scope.fail(KernelError.InvalidInductive(error))
 
   private def session(environment: Environment, universeParams: List[Name]): TypeChecker = {
-    TypeChecker(environment, config, locals, safety, Some(universeParams))
+    TypeChecker(environment, config, locals, safety, universeParams)
   }
 
   /** A fresh local for the binder of `pi`, typed without annotations (`mk_local_decl_for`). */

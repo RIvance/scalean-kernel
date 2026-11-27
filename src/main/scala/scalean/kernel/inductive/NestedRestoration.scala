@@ -68,7 +68,7 @@ final private[inductive] class NestedRestoration(
   }
 
   private def session(environment: Environment, universeParams: List[Name]): TypeChecker = {
-    TypeChecker(environment, config, locals, safety, Some(universeParams))
+    TypeChecker(environment, config, locals, safety, universeParams)
   }
 
   private def restoreRecursor(recursor: ConstantInfo.Recursor): ConstantInfo.Recursor = {

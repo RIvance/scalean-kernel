@@ -4,7 +4,7 @@ import scala.annotation.tailrec
 
 import scalean.kernel.contract.{KernelConfig, KernelError, KernelScope, ProjectionError, ResourceLimit}
 import scalean.kernel.environment.{ConstantInfo, DefinitionSafety, Environment}
-import scalean.kernel.term.{BinderInfo, Expr, KnownNames, Level, Literal, Local, LocalSupply, Name}
+import scalean.kernel.term.{BinderKind, Expr, KnownNames, Level, Literal, Local, LocalSupply, Name}
 import scalean.util.Memo
 
 /** Whether inference verifies every premise or trusts that the term is well typed. */
@@ -17,26 +17,27 @@ enum InferenceMode {
  * conversion, which call each other. A session serves one declaration, or one phase of an
  * inductive declaration, and is confined to one thread.
  *
- * @param levelParams the universe parameters that checked terms may mention, if they are restricted
+ * @param levelParams the universe parameters that checked terms may mention
  */
 final class TypeChecker(
-  val environment: Environment,
-  val config: KernelConfig,
-  val locals: LocalSupply,
-  val safety: DefinitionSafety,
-  val levelParams: Option[List[Name]]
-)(using val scope: KernelScope)
+  private[typing] val environment: Environment,
+  private[typing] val config: KernelConfig,
+  private[typing] val locals: LocalSupply,
+  safety: DefinitionSafety,
+  levelParams: List[Name]
+)(using scope: KernelScope)
   extends Reduction, Conversion {
 
   /**
    * Inferred types by term, one table per mode. Inference depends only on this session's
    * environment and configuration and on the term; locals carry their types and are unique
-   * within the declaration.
+   * within the declaration. Inference may compare types, and the eager reduction of `Conversion`
+   * only finds more equalities, all valid, so a type found in either mode is the term's type.
    */
   private val inferredTypes: Map[InferenceMode, Memo[Expr, Expr]] =
     InferenceMode.values.map(_ -> Memo[Expr, Expr]()).toMap
 
-  def fail(error: KernelError): Nothing = scope.fail(error)
+  private[typing] def fail(error: KernelError): Nothing = scope.fail(error)
 
   /** The type of `term`, verifying that it is well typed. */
   def check(term: Expr): Expr = inferType(term, InferenceMode.Checking)
@@ -44,24 +45,17 @@ final class TypeChecker(
   /** The type of `term`, which is known to be well typed. */
   def infer(term: Expr): Expr = inferType(term, InferenceMode.Inferring)
 
-  def ensureSort(term: Expr): Expr.Sort = term match {
-    case sort: Expr.Sort => sort
-    case _ => {
-      whnf(term) match {
-        case sort: Expr.Sort => sort
-        case _ => fail(KernelError.SortExpected(term))
-      }
-    }
+  /** The term, or else its weak head normal form, as selected; otherwise the error. */
+  private def reducedTo[T](term: Expr, error: => KernelError)(select: PartialFunction[Expr, T]): T = {
+    select.applyOrElse(term, _ => select.applyOrElse(whnf(term), _ => fail(error)))
   }
 
-  def ensurePi(term: Expr): Expr.Pi = term match {
-    case pi: Expr.Pi => pi
-    case _ => {
-      whnf(term) match {
-        case pi: Expr.Pi => pi
-        case _ => fail(KernelError.FunctionExpected(term))
-      }
-    }
+  def ensureSort(term: Expr): Expr.Sort = reducedTo(term, KernelError.SortExpected(term)) { case sort: Expr.Sort =>
+    sort
+  }
+
+  private def ensurePi(term: Expr): Expr.Pi = reducedTo(term, KernelError.FunctionExpected(term)) { case pi: Expr.Pi =>
+    pi
   }
 
   /** The sort of a term that is a type. */
@@ -71,11 +65,9 @@ final class TypeChecker(
   def isProposition(tpe: Expr): Boolean = sortOf(tpe).level.isAlwaysZero
 
   private def checkLevel(level: Level): Unit = {
-    levelParams.foreach { declared =>
-      level.parameters.find(!declared.contains(_)).foreach(parameter =>
-        fail(KernelError.UndeclaredLevelParameter(parameter))
-      )
-    }
+    level.parameters.find(!levelParams.contains(_)).foreach(parameter =>
+      fail(KernelError.UndeclaredLevelParameter(parameter))
+    )
   }
 
   private def inferType(term: Expr, mode: InferenceMode): Expr = {
@@ -147,15 +139,15 @@ final class TypeChecker(
    */
   private def inferLambda(lambda: Expr, mode: InferenceMode): Expr = {
     @tailrec
-    def open(term: Expr, binders: Vector[Local]): Expr = term match {
+    def open(term: Expr, telescope: Telescope): Expr = term match {
       case Expr.Lambda(name, domain, body, info) => {
-        val opened = domain.instantiateReversed(binders.map(_.toExpr))
+        val opened = telescope.open(domain)
         if mode == InferenceMode.Checking then ensureSort(inferType(opened, mode))
-        open(body, binders :+ locals.fresh(name, opened, info))
+        open(body, telescope :+ locals.fresh(name, opened, info))
       }
-      case body => Expr.pis(binders, cheapBetaReduce(inferType(body.instantiateReversed(binders.map(_.toExpr)), mode)))
+      case body => Expr.pis(telescope.locals, cheapBetaReduce(inferType(telescope.open(body), mode)))
     }
-    open(lambda, Vector.empty)
+    open(lambda, Telescope.empty)
   }
 
   /*
@@ -165,18 +157,18 @@ final class TypeChecker(
    */
   private def inferPi(pi: Expr, mode: InferenceMode): Expr = {
     @tailrec
-    def open(term: Expr, binders: Vector[Local], domainLevels: Vector[Level]): Expr = term match {
+    def open(term: Expr, telescope: Telescope, domainLevels: Vector[Level]): Expr = term match {
       case Expr.Pi(name, domain, body, info) => {
-        val opened = domain.instantiateReversed(binders.map(_.toExpr))
+        val opened = telescope.open(domain)
         val level = ensureSort(inferType(opened, mode)).level
-        open(body, binders :+ locals.fresh(name, opened, info), domainLevels :+ level)
+        open(body, telescope :+ locals.fresh(name, opened, info), domainLevels :+ level)
       }
       case body => {
-        val bodyLevel = ensureSort(inferType(body.instantiateReversed(binders.map(_.toExpr)), mode)).level
+        val bodyLevel = ensureSort(inferType(telescope.open(body), mode)).level
         Expr.Sort(domainLevels.foldRight(bodyLevel)(Level.imax))
       }
     }
-    open(pi, Vector.empty, Vector.empty)
+    open(pi, Telescope.empty, Vector.empty)
   }
 
   /*
@@ -226,23 +218,22 @@ final class TypeChecker(
    */
   private def inferLet(binding: Expr, mode: InferenceMode): Expr = {
     @tailrec
-    def open(term: Expr, binders: Vector[Local]): Expr = term match {
+    def open(term: Expr, telescope: Telescope): Expr = term match {
       case Expr.Let(name, tpe, value, body) => {
-        val substitution = binders.map(_.toExpr)
-        val (openedType, openedValue) = (tpe.instantiateReversed(substitution), value.instantiateReversed(substitution))
+        val (openedType, openedValue) = (telescope.open(tpe), telescope.open(value))
         if mode == InferenceMode.Checking then {
           ensureSort(inferType(openedType, mode))
           val valueType = inferType(openedValue, mode)
           if !isDefEq(valueType, openedType) then fail(KernelError.LetTypeMismatch(name, openedType, valueType))
         }
-        open(body, binders :+ locals.freshLet(name, openedType, openedValue))
+        open(body, telescope :+ locals.freshLet(name, openedType, openedValue))
       }
       case body => {
-        val bodyType = cheapBetaReduce(inferType(body.instantiateReversed(binders.map(_.toExpr)), mode))
-        Expr.bind(binders, bodyType, scalean.kernel.term.BinderKind.Pi, dropUnusedLets = true)
+        val bodyType = cheapBetaReduce(inferType(telescope.open(body), mode))
+        Expr.bind(telescope.locals, bodyType, BinderKind.Pi, dropUnusedLets = true)
       }
     }
-    open(binding, Vector.empty)
+    open(binding, Telescope.empty)
   }
 
   /*
@@ -294,30 +285,16 @@ final class TypeChecker(
     if inProposition && !isProposition(domain) then invalid(ProjectionError.DataFromProposition(projection.fieldIndex))
     domain
   }
+}
 
-  /** β-reduces a head λ when that needs no substitution (the reference's `cheap_beta_reduce`). */
-  def cheapBetaReduce(term: Expr): Expr = term.head match {
-    case function: Expr.Lambda => {
-      val arguments = term.arguments
-      @tailrec
-      def strip(body: Expr, consumed: Int): (Expr, Int) = body match {
-        case Expr.Lambda(_, _, inner, _) if consumed < arguments.size => strip(inner, consumed + 1)
-        case _ => (body, consumed)
-      }
-      val (body, consumed) = strip(function, 0)
-      body match {
-        case Expr.BVar(index) if index < consumed =>
-          Expr.applications(arguments(consumed - index - 1), arguments.drop(consumed))
-        case _ if !body.hasLooseBVars => Expr.applications(body, arguments.drop(consumed))
-        case _ => term
-      }
-    }
-    case _ => term
-  }
+/** Locals opened for the binders of a term so far, with the terms their bound variables become. */
+final private[typing] case class Telescope(locals: Vector[Local], substitution: Vector[Expr]) {
+  def :+(local: Local): Telescope = Telescope(locals :+ local, substitution :+ local.toExpr)
 
-  /** A fresh local for the binder of a Π type. */
-  def localFor(pi: Expr.Pi): Local = locals.fresh(pi.name, pi.domain, pi.info)
+  /** A term under these binders with their variables replaced by the locals. */
+  def open(term: Expr): Expr = term.instantiateReversed(substitution)
+}
 
-  /** A fresh local with an explicit binder. */
-  def freshLocal(name: Name, tpe: Expr): Local = locals.fresh(name, tpe, BinderInfo.Default)
+private[typing] object Telescope {
+  val empty: Telescope = Telescope(Vector.empty, Vector.empty)
 }

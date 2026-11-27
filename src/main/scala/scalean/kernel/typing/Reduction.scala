@@ -3,7 +3,7 @@ package scalean.kernel.typing
 import scala.annotation.tailrec
 
 import scalean.kernel.contract.{KernelError, ResourceLimit}
-import scalean.kernel.environment.ConstantInfo
+import scalean.kernel.environment.{ConstantInfo, ReducibilityHints}
 import scalean.kernel.quotient.Quotient
 import scalean.kernel.term.{Expr, KnownNames, LevelSubstitution, Literal, Name, Natural}
 import scalean.util.{Memo, Result}
@@ -28,6 +28,8 @@ trait Reduction { self: TypeChecker =>
   /**
    * `whnfCore` results (with full projection reduction) and `whnf` results, by term. Both depend
    * only on the session's environment and the term; `let`-bound locals carry their values.
+   * Reduction compares types for K-like recursors, and the eager reduction of `Conversion` only
+   * finds more equalities, all valid, so a result found in either mode is a reduct of the term.
    */
   private val coreNormalForms = Memo[Expr, Expr]()
   private val normalForms = Memo[Expr, Expr]()
@@ -41,21 +43,9 @@ trait Reduction { self: TypeChecker =>
   private val valueInstances = Memo[Expr.Const, Expr]()
   private val ruleInstances = Memo[(Expr.Const, Name), Expr]()
 
-  private var eager = false
+  private[typing] def whnfCore(term: Expr): Expr = whnfCore(term, ProjectionReduction.Full)
 
-  /** In eager mode, literal arithmetic and `Bool.true` reflection also apply under free variables. */
-  def isEager: Boolean = eager
-
-  def withEagerReduction[T](body: => T): T = {
-    val enclosing = eager
-    eager = true
-    try body
-    finally eager = enclosing
-  }
-
-  def whnfCore(term: Expr): Expr = whnfCore(term, ProjectionReduction.Full)
-
-  def whnfCore(term: Expr, projections: ProjectionReduction): Expr = term match {
+  private[typing] def whnfCore(term: Expr, projections: ProjectionReduction): Expr = term match {
     case Expr.BVar(_) | Expr.Sort(_) | Expr.Pi(_, _, _, _) | Expr.Const(_, _) | Expr.Lambda(_, _, _, _) | Expr.Lit(_) =>
       term
     case Expr.FVar(local) => local.value.fold(term)(whnfCore(_, projections))
@@ -83,17 +73,38 @@ trait Reduction { self: TypeChecker =>
     }
   }
 
+  /** The body under the leading λs of `function`, at most `available` of them, and how many it has. */
+  private def underLambdas(function: Expr, available: Int): (Expr, Int) = {
+    @tailrec
+    def strip(body: Expr, consumed: Int): (Expr, Int) = body match {
+      case Expr.Lambda(_, _, inner, _) if consumed < available => strip(inner, consumed + 1)
+      case _ => (body, consumed)
+    }
+    strip(function, 0)
+  }
+
   /*
    * (fun x₁ … xₘ => b) a₁ … aₙ ⇝ b[x⃗ := a⃗] aₖ₊₁ … aₙ    where k = min(m, n)
    */
   private def betaReduce(function: Expr, arguments: Vector[Expr]): Expr = {
-    @tailrec
-    def strip(body: Expr, consumed: Int): (Expr, Int) = body match {
-      case Expr.Lambda(_, _, inner, _) if consumed < arguments.size => strip(inner, consumed + 1)
-      case _ => (body, consumed)
-    }
-    val (body, consumed) = strip(function, 0)
+    val (body, consumed) = underLambdas(function, arguments.size)
     Expr.applications(body.instantiateReversed(arguments.take(consumed)), arguments.drop(consumed))
+  }
+
+  /** β-reduces a head λ when that needs no substitution (the reference's `cheap_beta_reduce`). */
+  private[typing] def cheapBetaReduce(term: Expr): Expr = term.head match {
+    case function: Expr.Lambda => {
+      val arguments = term.arguments
+      val (body, consumed) = underLambdas(function, arguments.size)
+      body match {
+        case Expr.BVar(index) if index < consumed => {
+          Expr.applications(arguments(consumed - index - 1), arguments.drop(consumed))
+        }
+        case _ if !body.hasLooseBVars => Expr.applications(body, arguments.drop(consumed))
+        case _ => term
+      }
+    }
+    case _ => term
   }
 
   /** Weak head normal form: `whnfCore`, then the `Nat` extension or δ-unfolding, repeatedly. */
@@ -109,8 +120,8 @@ trait Reduction { self: TypeChecker =>
     reduceNat(core) match {
       case Some(value) => value
       case None => {
-        unfoldDefinition(core) match {
-          case Some(unfolded) => normalize(unfolded)
+        deltaHead(core) match {
+          case Some(head) => normalize(unfold(core, head))
           case None => core
         }
       }
@@ -120,10 +131,12 @@ trait Reduction { self: TypeChecker =>
   // δ
 
   /** The definition at the head of `term`, when its universe arity matches. */
-  def deltaHead(term: Expr): Option[ConstantInfo.Definition] = {
+  private[typing] def deltaHead(term: Expr): Option[DefinitionHead] = {
     term.headConstant.flatMap { head =>
       environment.find(head.name).collect {
-        case definition: ConstantInfo.Definition if definition.levelParams.length == head.levels.length => definition
+        case definition: ConstantInfo.Definition if definition.levelParams.length == head.levels.length => {
+          DefinitionHead(head, definition)
+        }
       }
     }
   }
@@ -131,19 +144,19 @@ trait Reduction { self: TypeChecker =>
   /*
    * c.{ℓ⃗} a⃗ ⇝ v[u⃗ := ℓ⃗] a⃗    where c is a definition with parameters u⃗ and value v
    */
-  def unfoldDefinition(term: Expr): Option[Expr] = {
-    deltaHead(term).map { definition =>
-      val head = term.headConstant.get
-      val body = valueInstances(head) {
-        definition.body.instantiateLevelParams(LevelSubstitution.of(definition.levelParams, head.levels))
-      }
-      Expr.applications(body, term.arguments)
+  private[typing] def unfold(term: Expr, head: DefinitionHead): Expr = {
+    val body = valueInstances(head.constant) {
+      head.definition.body.instantiateLevelParams(LevelSubstitution.of(
+        head.definition.levelParams,
+        head.constant.levels
+      ))
     }
+    Expr.applications(body, term.arguments)
   }
 
   // Projections
 
-  def reduceProjection(projection: Expr.Projection, projections: ProjectionReduction): Option[Expr] = {
+  private def reduceProjection(projection: Expr.Projection, projections: ProjectionReduction): Option[Expr] = {
     val struct = projections match {
       case ProjectionReduction.Full => whnf(projection.struct)
       case ProjectionReduction.Cheap => whnfCore(projection.struct, projections)
@@ -154,7 +167,7 @@ trait Reduction { self: TypeChecker =>
   /*
    * (mk p⃗ f₀ … fₙ₋₁).j ⇝ fⱼ    where mk is a constructor of the projected structure
    */
-  def projectConstructor(struct: Expr, structureName: Name, fieldIndex: Int): Option[Expr] = {
+  private[typing] def projectConstructor(struct: Expr, structureName: Name, fieldIndex: Int): Option[Expr] = {
     val constructorForm = struct match {
       case Expr.Lit(literal: Literal.StringValue) => whnf(literal.constructorForm)
       case _ => struct
@@ -169,7 +182,7 @@ trait Reduction { self: TypeChecker =>
 
   // ι: recursors and quotients
 
-  def reduceIota(application: Expr): Option[Expr] = {
+  private def reduceIota(application: Expr): Option[Expr] = {
     val quotient = if environment.isQuotientDeclared then Quotient.reduce(application, whnf) else None
     quotient.orElse(reduceRecursor(application))
   }
@@ -245,11 +258,12 @@ trait Reduction { self: TypeChecker =>
     }
   }
 
-  def isConstructorApplication(term: Expr): Boolean =
+  private def isConstructorApplication(term: Expr): Boolean = {
     term.headConstant.exists(head => environment.constructor(head.name).isDefined)
+  }
 
   /** `mk p⃗ (e.0) … (e.(n−1))` for a term `e` of structure type `S p⃗`. */
-  def etaExpandStructure(structureType: Expr, term: Expr): Expr = {
+  private def etaExpandStructure(structureType: Expr, term: Expr): Expr = {
     val expanded = for {
       structure <- structureType.headConstant
       inductive <- environment.inductive(structure.name)
@@ -268,14 +282,14 @@ trait Reduction { self: TypeChecker =>
   // The Nat extension
 
   /** A `Nat` literal or `Nat.zero` as a natural number. */
-  def natValue(term: Expr): Option[Natural] = term match {
+  private[typing] def natValue(term: Expr): Option[Natural] = term match {
     case Expr.Lit(Literal.NatValue(value)) => Some(value)
     case Expr.Const(name, Nil) if name == KnownNames.natZero => Some(Natural.zero)
     case _ => None
   }
 
   /** `Nat.succ n` and the operations of `NatOperation` on arguments that reduce to literals. */
-  def reduceNat(term: Expr): Option[Expr] = term match {
+  private[typing] def reduceNat(term: Expr): Option[Expr] = term match {
     case Expr.App(Expr.Const(name, Nil), argument) if name == KnownNames.natSucc => {
       natValue(whnf(argument)).map(value => literalOrFail(NatOperation.literal(value.successor, config)))
     }
@@ -293,4 +307,9 @@ trait Reduction { self: TypeChecker =>
     case Result.Ok(value) => value
     case Result.Err(limit) => fail(KernelError.ResourceLimitExceeded(limit))
   }
+}
+
+/** A definition at the head of a term, with the universe levels the head gives it. */
+final private[typing] case class DefinitionHead(constant: Expr.Const, definition: ConstantInfo.Definition) {
+  def hints: ReducibilityHints = definition.hints
 }

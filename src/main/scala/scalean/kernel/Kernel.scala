@@ -37,7 +37,7 @@ final private case class DeclarationAdmission(environment: Environment, config: 
   using scope: KernelScope
 ) {
   private def session(in: Environment, safety: DefinitionSafety, constant: ConstantInfo): TypeChecker = {
-    TypeChecker(in, config, locals, safety, Some(constant.levelParams))
+    TypeChecker(in, config, locals, safety, constant.levelParams)
   }
 
   /** Admitted constants are closed: a free variable has no meaning outside the declaration it came from. */

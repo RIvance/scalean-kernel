@@ -605,6 +605,9 @@ deterministic, and entries are never changed.
 | proven equalities | a session | an equality, once established, holds in the session's environment |
 | failed argument comparisons in lazy delta | a session | only skips repeating a comparison that failed; the conversion continues as without it |
 
+Eager reduction (§7) is not part of any key: it only lets conversion find more equalities, all of
+them valid, so a result found in either mode is correct in both.
+
 ## 17. Deviations from the reference
 
 | Area | Reference (v4.35) | scalean-kernel | Effect |

@@ -4,7 +4,7 @@ import scala.annotation.tailrec
 import scala.util.hashing.MurmurHash3
 
 import scalean.kernel.environment.{ReducibilityHints, UnfoldingOrder}
-import scalean.kernel.term.{Expr, KnownNames, Level, LevelOrder, Literal, Local, Name}
+import scalean.kernel.term.{Expr, KnownNames, Level, LevelOrder, Literal, Name}
 import scalean.util.Memo
 
 /**
@@ -22,6 +22,40 @@ final private[typing] case class TermPair(first: Expr, second: Expr) {
   override def hashCode: Int = MurmurHash3.unorderedHash(List(first.hashCode, second.hashCode), MurmurHash3.setSeed)
 }
 
+/** A comparison step that decided the question, or not. */
+private[typing] enum Outcome {
+  case Equal, Different, Undecided
+
+  /** This outcome if it decides the question, otherwise `other`. */
+  def orElse(other: => Outcome): Outcome = if this == Undecided then other else this
+}
+
+private[typing] object Outcome {
+  def of(equal: Boolean): Outcome = if equal then Equal else Different
+}
+
+/** The result of lazy delta reduction: an answer, or two terms neither of which unfolds further. */
+private[typing] enum Delta {
+  case Decided(equal: Boolean)
+  case Stuck(left: Expr, right: Expr)
+}
+
+/** One step of lazy delta reduction on two terms, followed by the quick check. */
+private[typing] enum DeltaStep {
+
+  /** Neither term unfolds. */
+  case Stuck
+
+  /** The terms are equal: two applications of one definition with equal arguments, or after unfolding. */
+  case Equal
+
+  /** After unfolding, the quick check found the terms different. */
+  case Different(left: Expr, right: Expr)
+
+  /** Unfolded terms, each reduced by `whnfCore` with cheap projections, that the quick check does not decide. */
+  case Continue(left: Expr, right: Expr)
+}
+
 /**
  * Definitional equality for a `TypeChecker` session, following the reference's `is_def_eq_core`:
  * the order of its steps decides which equalities are found and whether checking terminates.
@@ -36,15 +70,19 @@ trait Conversion { self: TypeChecker =>
   private val provenEqual = Memo[TermPair, Unit]()
   private val unequalArguments = Memo[TermPair, Unit]()
 
-  /** A comparison step that decided the question, or not. */
-  private enum Outcome {
-    case Equal, Different, Undecided
+  /**
+   * In eager mode, literal arithmetic and `Bool.true` reflection also apply to terms with free
+   * variables. The mode only lets conversion find more equalities, all of them valid.
+   */
+  private var eager = false
 
-    /** This outcome if it decides the question, otherwise `other`. */
-    def orElse(other: => Outcome): Outcome = if this == Undecided then other else this
+  /** `body` with eager reduction, as the type of an `eagerReduce` argument is checked. */
+  private[typing] def withEagerReduction[T](body: => T): T = {
+    val enclosing = eager
+    eager = true
+    try body
+    finally eager = enclosing
   }
-
-  private def outcome(equal: Boolean): Outcome = if equal then Outcome.Equal else Outcome.Different
 
   private def decide(outcome: Outcome)(otherwise: => Boolean): Boolean = outcome match {
     case Outcome.Equal => true
@@ -61,12 +99,12 @@ trait Conversion { self: TypeChecker =>
     }
   }
 
-  def isDefEqLevels(left: List[Level], right: List[Level]): Boolean = {
+  private def isDefEqLevels(left: List[Level], right: List[Level]): Boolean = {
     left.length == right.length && left.lazyZip(right).forall(LevelOrder.isEquivalent)
   }
 
-  def isDefEqCore(left: Expr, right: Expr): Boolean = decide(quickIsDefEq(left, right)) {
-    val reflected = (!left.hasFreeVariables || isEager) &&
+  private def isDefEqCore(left: Expr, right: Expr): Boolean = decide(quickIsDefEq(left, right)) {
+    val reflected = (!left.hasFreeVariables || eager) &&
       right.isConstantOf(KnownNames.boolTrue) &&
       whnf(left).isConstantOf(KnownNames.boolTrue)
     reflected || {
@@ -86,15 +124,18 @@ trait Conversion { self: TypeChecker =>
 
   /** Alpha-equivalence, earlier proofs, and the cases decided by their shape. */
   private def quickIsDefEq(left: Expr, right: Expr): Outcome = {
-    if left == right || provenEqual.contains(TermPair(left, right)) then Outcome.Equal
-    else
+    if left == right || provenEqual.contains(TermPair(left, right)) then {
+      Outcome.Equal
+    } else {
       (left, right) match {
-        case (_: Expr.Lambda, _: Expr.Lambda) | (_: Expr.Pi, _: Expr.Pi) =>
-          outcome(isDefEqBinders(left, right, Vector.empty))
-        case (Expr.Sort(leftLevel), Expr.Sort(rightLevel)) => outcome(LevelOrder.isEquivalent(leftLevel, rightLevel))
-        case (Expr.Lit(leftLiteral), Expr.Lit(rightLiteral)) => outcome(leftLiteral == rightLiteral)
+        case (_: Expr.Lambda, _: Expr.Lambda) | (_: Expr.Pi, _: Expr.Pi) => {
+          Outcome.of(isDefEqBinders(left, right, Telescope.empty))
+        }
+        case (Expr.Sort(leftLevel), Expr.Sort(rightLevel)) => Outcome.of(LevelOrder.isEquivalent(leftLevel, rightLevel))
+        case (Expr.Lit(leftLiteral), Expr.Lit(rightLiteral)) => Outcome.of(leftLiteral == rightLiteral)
         case _ => Outcome.Undecided
       }
+    }
   }
 
   /**
@@ -102,7 +143,7 @@ trait Conversion { self: TypeChecker =>
    * then the bodies under a fresh local for each binder.
    */
   @tailrec
-  private def isDefEqBinders(left: Expr, right: Expr, opened: Vector[Local]): Boolean = (left, right) match {
+  private def isDefEqBinders(left: Expr, right: Expr, opened: Telescope): Boolean = (left, right) match {
     case (Expr.Lambda(_, leftDomain, leftBody, _), Expr.Lambda(name, rightDomain, rightBody, info)) => {
       openedDomainsEqual(leftDomain, rightDomain, opened) match {
         case Some(domain) => isDefEqBinders(leftBody, rightBody, opened :+ locals.fresh(name, domain, info))
@@ -115,19 +156,13 @@ trait Conversion { self: TypeChecker =>
         case None => false
       }
     }
-    case _ => {
-      val substitution = opened.map(_.toExpr)
-      isDefEq(left.instantiateReversed(substitution), right.instantiateReversed(substitution))
-    }
+    case _ => isDefEq(opened.open(left), opened.open(right))
   }
 
   /** The right domain opened, if the two domains are equal. */
-  private def openedDomainsEqual(leftDomain: Expr, rightDomain: Expr, opened: Vector[Local]): Option[Expr] = {
-    val substitution = opened.map(_.toExpr)
-    val rightOpened = rightDomain.instantiateReversed(substitution)
-    Option.when(
-      leftDomain == rightDomain || isDefEq(leftDomain.instantiateReversed(substitution), rightOpened)
-    )(rightOpened)
+  private def openedDomainsEqual(leftDomain: Expr, rightDomain: Expr, opened: Telescope): Option[Expr] = {
+    val rightOpened = opened.open(rightDomain)
+    Option.when(leftDomain == rightDomain || isDefEq(opened.open(leftDomain), rightOpened))(rightOpened)
   }
 
   /*
@@ -137,26 +172,10 @@ trait Conversion { self: TypeChecker =>
    */
   private def proofIrrelevance(left: Expr, right: Expr): Outcome = {
     val leftType = infer(left)
-    if isProposition(leftType) then outcome(isDefEq(leftType, infer(right))) else Outcome.Undecided
+    if isProposition(leftType) then Outcome.of(isDefEq(leftType, infer(right))) else Outcome.Undecided
   }
 
   // Lazy delta reduction
-
-  /** The result of lazy delta reduction: an answer, or two terms neither of which unfolds further. */
-  private enum Delta {
-    case Decided(equal: Boolean)
-    case Stuck(left: Expr, right: Expr)
-  }
-
-  /** What one δ step did. */
-  private enum DeltaStep {
-
-    /** Unfolded one or both sides, each then reduced by `whnfCore` with cheap projections. */
-    case Unfolded(left: Expr, right: Expr)
-
-    /** Found two applications of the same definition with equal levels and arguments. */
-    case ArgumentsEqual
-  }
 
   @tailrec
   private def lazyDelta(left: Expr, right: Expr): Delta = {
@@ -166,15 +185,10 @@ trait Conversion { self: TypeChecker =>
           case Some(equal) => Delta.Decided(equal)
           case None => {
             deltaStep(left, right) match {
-              case None => Delta.Stuck(left, right)
-              case Some(DeltaStep.ArgumentsEqual) => Delta.Decided(true)
-              case Some(DeltaStep.Unfolded(leftNext, rightNext)) => {
-                quickIsDefEq(leftNext, rightNext) match {
-                  case Outcome.Equal => Delta.Decided(true)
-                  case Outcome.Different => Delta.Decided(false)
-                  case Outcome.Undecided => lazyDelta(leftNext, rightNext)
-                }
-              }
+              case DeltaStep.Stuck => Delta.Stuck(left, right)
+              case DeltaStep.Equal => Delta.Decided(true)
+              case DeltaStep.Different(_, _) => Delta.Decided(false)
+              case DeltaStep.Continue(leftNext, rightNext) => lazyDelta(leftNext, rightNext)
             }
           }
         }
@@ -185,12 +199,15 @@ trait Conversion { self: TypeChecker =>
 
   /** `zero ≡ zero`, and `succ m ≡ succ n` iff `m ≡ n`, for literals and constructors alike. */
   private def natOffsets(left: Expr, right: Expr): Outcome = {
-    if natValue(left).exists(_.isZero) && natValue(right).exists(_.isZero) then Outcome.Equal
-    else
+    if natValue(left).exists(_.isZero) && natValue(right).exists(_.isZero) then {
+      Outcome.Equal
+    } else {
       (natPredecessor(left), natPredecessor(right)) match {
-        case (Some(leftPredecessor), Some(rightPredecessor)) => outcome(isDefEqCore(leftPredecessor, rightPredecessor))
+        case (Some(leftPredecessor), Some(rightPredecessor)) =>
+          Outcome.of(isDefEqCore(leftPredecessor, rightPredecessor))
         case _ => Outcome.Undecided
       }
+    }
   }
 
   private def natPredecessor(term: Expr): Option[Expr] = term match {
@@ -202,50 +219,56 @@ trait Conversion { self: TypeChecker =>
 
   /** The `Nat` extension on either side, for terms without free variables or in eager mode. */
   private def natArithmetic(left: Expr, right: Expr): Option[Boolean] = {
-    if (left.hasFreeVariables || right.hasFreeVariables) && !isEager then None
-    else
-      reduceNat(left)
-        .map(value => isDefEqCore(value, right))
-        .orElse(reduceNat(right).map(value => isDefEqCore(left, value)))
+    if (left.hasFreeVariables || right.hasFreeVariables) && !eager then {
+      None
+    } else {
+      reduceNat(left).map(isDefEqCore(_, right)).orElse(reduceNat(right).map(isDefEqCore(left, _)))
+    }
   }
 
-  /** One δ step, guided by reducibility hints; `None` when neither side unfolds. */
-  private def deltaStep(left: Expr, right: Expr): Option[DeltaStep] = {
+  /**
+   * One δ step, guided by reducibility hints: unfold the side whose definition comes first, or a
+   * reducible projection application against a definition, or both sides; two applications of one
+   * regular definition first compare their arguments.
+   */
+  private def deltaStep(left: Expr, right: Expr): DeltaStep = {
+    def unfolded(leftNext: Expr, rightNext: Expr): DeltaStep = quickIsDefEq(leftNext, rightNext) match {
+      case Outcome.Equal => DeltaStep.Equal
+      case Outcome.Different => DeltaStep.Different(leftNext, rightNext)
+      case Outcome.Undecided => DeltaStep.Continue(leftNext, rightNext)
+    }
     (deltaHead(left), deltaHead(right)) match {
-      case (None, None) => None
-      case (Some(_), None) => {
+      case (None, None) => DeltaStep.Stuck
+      case (Some(leftHead), None) => {
         reducedProjectionApplication(right) match {
-          case Some(reduced) => Some(DeltaStep.Unfolded(left, reduced))
-          case None => Some(DeltaStep.Unfolded(unfold(left), right))
+          case Some(reduced) => unfolded(left, reduced)
+          case None => unfolded(unfoldCheaply(left, leftHead), right)
         }
       }
-      case (None, Some(_)) => {
+      case (None, Some(rightHead)) => {
         reducedProjectionApplication(left) match {
-          case Some(reduced) => Some(DeltaStep.Unfolded(reduced, right))
-          case None => Some(DeltaStep.Unfolded(left, unfold(right)))
+          case Some(reduced) => unfolded(reduced, right)
+          case None => unfolded(left, unfoldCheaply(right, rightHead))
         }
       }
-      case (Some(leftDefinition), Some(rightDefinition)) => {
-        ReducibilityHints.unfoldingOrder(leftDefinition.hints, rightDefinition.hints) match {
-          case UnfoldingOrder.First => Some(DeltaStep.Unfolded(unfold(left), right))
-          case UnfoldingOrder.Second => Some(DeltaStep.Unfolded(left, unfold(right)))
+      case (Some(leftHead), Some(rightHead)) => {
+        ReducibilityHints.unfoldingOrder(leftHead.hints, rightHead.hints) match {
+          case UnfoldingOrder.First => unfolded(unfoldCheaply(left, leftHead), right)
+          case UnfoldingOrder.Second => unfolded(left, unfoldCheaply(right, rightHead))
           case UnfoldingOrder.Both => {
             val sameRegular =
-              leftDefinition.name == rightDefinition.name &&
-              leftDefinition.hints.isInstanceOf[ReducibilityHints.Regular]
-            if sameRegular && argumentsEqual(left, right) then Some(DeltaStep.ArgumentsEqual)
-            else Some(DeltaStep.Unfolded(unfold(left), unfold(right)))
+              leftHead.definition.name == rightHead.definition.name &&
+              leftHead.hints.isInstanceOf[ReducibilityHints.Regular]
+            if sameRegular && argumentsEqual(left, leftHead, right, rightHead) then DeltaStep.Equal
+            else unfolded(unfoldCheaply(left, leftHead), unfoldCheaply(right, rightHead))
           }
         }
       }
     }
   }
 
-  private def unfold(term: Expr): Expr = {
-    val unfolded =
-      unfoldDefinition(term).getOrElse(throw new IllegalStateException(s"no definition at the head of $term"))
-    whnfCore(unfolded, ProjectionReduction.Cheap)
-  }
+  private def unfoldCheaply(term: Expr, head: DefinitionHead): Expr =
+    whnfCore(unfold(term, head), ProjectionReduction.Cheap)
 
   /** A projection application that `whnfCore` reduces, reduced. */
   private def reducedProjectionApplication(term: Expr): Option[Expr] = term.head match {
@@ -257,16 +280,18 @@ trait Conversion { self: TypeChecker =>
    * Two applications of the same definition: their universe levels and arguments (last to first),
    * compared before unfolding, unless this comparison already failed.
    */
-  private def argumentsEqual(left: Expr, right: Expr): Boolean = (left, right) match {
-    case (_: Expr.App, _: Expr.App) if !unequalArguments.contains(TermPair(left, right)) => {
-      val equal =
-        isDefEqLevels(left.headConstant.get.levels, right.headConstant.get.levels) &&
-        left.argumentCount == right.argumentCount &&
-        left.arguments.lazyZip(right.arguments).toList.reverse.forall(isDefEq)
-      if !equal then unequalArguments.remember(TermPair(left, right), ())
-      equal
+  private def argumentsEqual(left: Expr, leftHead: DefinitionHead, right: Expr, rightHead: DefinitionHead): Boolean = {
+    (left, right) match {
+      case (_: Expr.App, _: Expr.App) if !unequalArguments.contains(TermPair(left, right)) => {
+        val equal =
+          isDefEqLevels(leftHead.constant.levels, rightHead.constant.levels) &&
+          left.argumentCount == right.argumentCount &&
+          left.arguments.lazyZip(right.arguments).toList.reverse.forall(isDefEq)
+        if !equal then unequalArguments.remember(TermPair(left, right), ())
+        equal
+      }
+      case _ => false
     }
-    case _ => false
   }
 
   /**
@@ -284,15 +309,10 @@ trait Conversion { self: TypeChecker =>
       }
     }
     deltaStep(left, right) match {
-      case None => projectedOrCompared(left, right)
-      case Some(DeltaStep.ArgumentsEqual) => true
-      case Some(DeltaStep.Unfolded(leftNext, rightNext)) => {
-        quickIsDefEq(leftNext, rightNext) match {
-          case Outcome.Equal => true
-          case Outcome.Different => projectedOrCompared(leftNext, rightNext)
-          case Outcome.Undecided => projectionsEqual(leftNext, rightNext, structureName, fieldIndex)
-        }
-      }
+      case DeltaStep.Stuck => projectedOrCompared(left, right)
+      case DeltaStep.Equal => true
+      case DeltaStep.Different(leftNext, rightNext) => projectedOrCompared(leftNext, rightNext)
+      case DeltaStep.Continue(leftNext, rightNext) => projectionsEqual(leftNext, rightNext, structureName, fieldIndex)
     }
   }
 
@@ -372,7 +392,7 @@ trait Conversion { self: TypeChecker =>
   private def stringLiteralEqual(literal: Expr, other: Expr): Outcome = (literal, other) match {
     case (Expr.Lit(stringLiteral: Literal.StringValue), Expr.App(function, _))
     if function.isConstantOf(KnownNames.stringOfList) => {
-      outcome(isDefEqCore(whnf(stringLiteral.constructorForm), other))
+      Outcome.of(isDefEqCore(whnf(stringLiteral.constructorForm), other))
     }
     case _ => Outcome.Undecided
   }

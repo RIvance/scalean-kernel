@@ -44,7 +44,7 @@ trait KernelAssertions { self: FunSuite =>
 
   /** The outcome of an operation of a session on the context. */
   def inSession[T](operation: TypeChecker => T, config: KernelConfig = KernelConfig.default): Result[T, KernelError] = {
-    KernelScope.run(operation(TypeChecker(context, config, LocalSupply(), DefinitionSafety.Safe, None)))
+    KernelScope.run(operation(TypeChecker(context, config, LocalSupply(), DefinitionSafety.Safe, Nil)))
   }
 
   def whnfOf(term: Expr)(using Location): Expr = inSession(_.whnf(term)) match {
