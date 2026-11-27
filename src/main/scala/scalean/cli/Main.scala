@@ -15,6 +15,16 @@ enum Verdict(val label: String, val exitCode: Int) {
   case InternalError extends Verdict("error", 3)
 }
 
+object Verdict {
+
+  /** A failure declines when it reflects a configured bound or an unsupported format; otherwise it rejects. */
+  def of(failure: ReplayError | SourceError): Verdict = failure match {
+    case error: ReplayError => if error.isResourceLimit then Declined else Rejected
+    case SourceError.UnsupportedFormat(_) => Declined
+    case _: SourceError => Rejected
+  }
+}
+
 object Main {
   def main(arguments: Array[String]): Unit = {
     val exitCode = CommandLine.parse(arguments.toSeq) match {
@@ -51,16 +61,9 @@ final class Check(options: Options) {
         if options.verbose then Console.err.println(Diagnostics.describe(summary))
         Verdict.Accepted
       }
-      case Result.Err(error: ReplayError) => {
-        Console.err.println(Diagnostics.describe(error))
-        if error.isResourceLimit then Verdict.Declined else Verdict.Rejected
-      }
-      case Result.Err(error: SourceError) => {
-        Console.err.println(Diagnostics.describe(error))
-        error match {
-          case SourceError.UnsupportedFormat(_) => Verdict.Declined
-          case _ => Verdict.Rejected
-        }
+      case Result.Err(failure) => {
+        Console.err.println(Diagnostics.describe(failure))
+        Verdict.of(failure)
       }
     }
   }

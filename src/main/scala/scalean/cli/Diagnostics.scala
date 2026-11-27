@@ -19,13 +19,18 @@ object Diagnostics {
     case ReplayError.NotDerived(constant) => s"$constant: exported, but the kernel derives no such constant"
     case ReplayError.NotExported(constant) => s"$constant: derived by the kernel, but missing from the export"
     case ReplayError.NonCanonicalQuotient(constant) => s"$constant: not the kernel's quotient constant"
-    case ReplayError.InvalidStream(problem) => s"invalid declaration stream: $problem"
+    case ReplayError.InvalidStream(problem) => s"invalid declaration stream: ${problem.describe}"
   }
 
   def describe(error: SourceError): String = error match {
     case SourceError.Unreadable(detail) => s"unreadable input: $detail"
     case SourceError.UnsupportedFormat(version) => s"unsupported format version $version"
     case SourceError.Invalid(problem) => problem.describe
+  }
+
+  def describe(failure: ReplayError | SourceError): String = failure match {
+    case error: ReplayError => describe(error)
+    case error: SourceError => describe(error)
   }
 
   def describe(failure: Throwable): String = failure match {

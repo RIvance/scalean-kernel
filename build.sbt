@@ -15,5 +15,6 @@ lazy val root = rootProject
     ),
     Compile / mainClass := Some("scalean.cli.Main"),
     Test / fork := true,
-    run / fork := true
+    run / fork := true,
+    run / connectInput := true
   )

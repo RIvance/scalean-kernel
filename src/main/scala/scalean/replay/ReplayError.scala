@@ -11,6 +11,15 @@ enum StreamProblem {
   case UnexportedConstructor(constructor: Name)
   case NotInOwnBlock(definition: Name)
   case IncompleteMutualBlock(missing: List[Name])
+
+  def describe: String = this match {
+    case OutsideBlock(constant) => s"$constant is derived from an inductive declaration but given on its own"
+    case EmptyBlock => "an inductive block declares no type"
+    case DuplicateConstant(constant) => s"$constant is given twice"
+    case UnexportedConstructor(constructor) => s"the constructor $constructor is listed but not given"
+    case NotInOwnBlock(definition) => s"$definition is missing from the mutual block it lists"
+    case IncompleteMutualBlock(missing) => s"a mutual block lacks ${missing.mkString(", ")}"
+  }
 }
 
 /** Why a replay stops. */
