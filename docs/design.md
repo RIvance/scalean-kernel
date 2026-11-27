@@ -208,6 +208,9 @@ subterm outright or lets the traversal descend into it. A subterm without the va
 operation touches (by the derived properties) is its own result; a node reached again at the same
 binder depth reuses its result; a node whose children are unchanged is kept. `Expr.pis` and
 `Expr.lambdas` close a telescope of locals with binders; a `let`-bound local becomes a `let`.
+Queries are traversals of the same kind: `existsSubterm`, and `collect`, a top-down search whose
+selector finds a value at a subterm, skips it, or descends, yielding the findings in traversal
+order (function before argument, domain before body).
 
 **Type annotations.** `consumeTypeAnnotations` removes `optParam α d`, `autoParam α t`,
 `outParam α` and `semiOutParam α` at the head, repeatedly, as Lean's `Expr.consumeTypeAnnotations`
@@ -272,15 +275,15 @@ object Kernel {
 final case class Admission(environment: Environment, constants: Vector[ConstantInfo])
 ```
 
-`Admission.constants` lists what the declaration added, in the reference's order: inductive
-types, then each type's constructors and recursor, then auxiliary recursors.
+`Admission.constants` lists what the declaration added: for an inductive declaration its types,
+then their constructors, then the recursors (those of auxiliary types last).
 
 `KernelConfig` holds the options of the kernel, each documented with its default: the bound on the
 size of `Nat` literals (§12).
 
 `KernelError` is an enum of structured failures, refined by nested enums: references (unknown or
-redeclared constants, level parameter misuse, unsafe or partial references), typing (loose bound
-variables, sorts or functions expected, type mismatches, invalid projections, theorems that are
+redeclared constants, level parameter misuse, unsafe or partial references, free variables in a
+declaration), typing (loose bound variables, sorts or functions expected, type mismatches, invalid projections, theorems that are
 not propositions), declaration groups (mutual definitions, inductive declarations, the quotient
 prerequisite), and resources (`ResourceLimitExceeded`: a configured bound was reached, which says
 nothing about the declaration's validity).
@@ -407,7 +410,7 @@ Recursor reduction (`inductive_reduce_rec`):
 ## 10. Declarations
 
 Common checks (`check_constant_val`): the name is fresh, the level parameters are distinct, and
-the type is a closed term whose type is a sort.
+the type is a closed term whose type is a sort. Values are closed terms as well.
 
 - Axiom: checked in unsafe mode iff the axiom is unsafe.
 - Definition: a safe or partial one has its value checked against its type in the environment
@@ -419,22 +422,29 @@ the type is a closed term whose type is a sort.
 
 ### 10.1 Inductive declarations
 
-Following `add_inductive`, `elim_nested_inductive_fn` and `add_inductive_fn`:
+Following `add_inductive`, `elim_nested_inductive_fn` and `add_inductive_fn`, in their order:
 
-1. **Syntactic checks.** Types and constructor types are closed, mention no `_nested` constant,
-   and use the block's types only applied to exactly the block's parameters (as the bound
-   variables at the parameter positions) and universe parameters.
-2. **Nested elimination.** An occurrence `I D⃗ i⃗` in a constructor type, where `I` is a declared
-   inductive type and its parameters `D⃗` mention a type of the block (and no loose bound
-   variable), is replaced by `_nested.I_k A⃗ i⃗`, `A⃗` being the block's parameters. All types of
-   `I`'s mutual block are added, specialised to `D⃗`, as auxiliary types; equal occurrences share
-   them; this repeats until no nested occurrence remains.
-3. **Types.** Each type is well typed; all have the same parameters and live in the same universe.
-4. **Constructors**, checked where the block's types are axioms: parameters equal the block's;
-   each field's sort is at most the result universe unless the types are propositions; strict
-   positivity (after `whnf`, a block type occurs only as the result of a Π whose domains do not
-   mention block types); the result is a block type applied to the parameters and to indices
-   that do not mention block types.
+1. **Syntactic checks.** The block is not empty and its universe parameters are distinct. Types
+   and constructor types are closed, mention no constant or projection under `_nested`, and use
+   the block's types only applied to the block's universe parameters and to exactly its
+   parameters (the bound variables at the parameter positions); an occurrence applied to more
+   arguments is searched further, so that its indices are checked too.
+2. **Nested elimination.** An occurrence `I D⃗ i⃗` in a constructor type, where `I` is an inductive
+   type of the environment and its parameter arguments `D⃗` mention a type of the block (and no
+   loose bound variable), is replaced by `_nested.I_k A⃗ i⃗`, `A⃗` being the constructor's
+   parameters. Every type of `I`'s mutual block is added, specialised to `D⃗`, as an auxiliary
+   type named `_nested.J_k` with the first `k` (counting across the declaration) that the
+   environment does not declare; equal occurrences share them. The auxiliary types' constructors
+   are processed in turn until no nested occurrence remains. Per constructor, occurrences are
+   collected top-down, registered in that order and replaced, so the auxiliary types are named and
+   ordered as in the reference; the order fixes the order of motives and minor premises.
+3. **Types.** Each type is well typed; in weak head normal form, all start with the same
+   parameters and end in equivalent universes. The types are then declared.
+4. **Constructors**, checked with the types declared: parameters equal the block's; each field's
+   sort is at most the result universe unless the types are propositions; strict positivity
+   (after `whnf`, a block type occurs only as the result of a Π whose domains do not mention block
+   types); the result is a block type applied to the parameters and to indices that do not
+   mention block types. The constructors are then declared.
 5. **Elimination universe.** Only `Prop` if the result universe can be zero and the block is
    mutual, has several constructors, or has one constructor with a field that is not a
    proposition and does not occur in the result type's arguments; otherwise the fresh parameter
@@ -446,11 +456,16 @@ Following `add_inductive`, `elim_nested_inductive_fn` and `add_inductive_fn`:
    `fun p⃗ motives minors fields => minor fields ihs`, each induction hypothesis being
    `fun x⃗ => rec p⃗ motives minors j⃗ (field x⃗)`. Binder domains go through
    `consumeTypeAnnotations`.
-7. **Checks of the result.** Recursor types type check, and every rule preserves types.
-8. **Restoration** (nested blocks): auxiliary types and constructors become nested occurrences
-   again; auxiliary recursors are renamed `T.rec_1`, `T.rec_2`, … after the block's first type;
-   `all` lists the original types; the nested parameters `D⃗` are type checked, since they do not
-   occur in the auxiliary block; the restored constants are checked again.
+7. **Checks of the result.** Recursor types type check, and every rule preserves types:
+   `rec p⃗ motives minors j⃗ (c p⃗ f⃗)` and its weak head normal form have equal types.
+8. **Restoration** (nested blocks): in the derived constants, auxiliary types and their
+   constructors become the nested occurrences again, instantiated with the constant's own
+   parameter binders; auxiliary recursors are renamed `T.rec_1`, `T.rec_2`, … after the block's
+   first type; `all` lists the declared types; the nested occurrences `I D⃗` are type checked,
+   since `D⃗` occurs in no constant of the auxiliary block; the restored constructors, recursor
+   types and rules are checked again.
+
+Every name a phase declares must be fresh in the environment extended by the phases before it.
 
 ## 11. Quotients (`scalean.kernel.quotient`)
 
@@ -588,8 +603,6 @@ deterministic, and entries are never changed.
 | Area | Reference (v4.35) | scalean-kernel | Effect |
 |---|---|---|---|
 | Level order | normal forms compared syntactically | complete decision procedure (§4.4) | accepts more valid declarations |
-| Constructor checking | block types declared as inductive types | block types declared as axioms | rejects only ill-formed blocks |
-| Nested occurrences | nested parameters checked through the auxiliary block | checked explicitly | rejects only ill-formed blocks |
 | Derived constants | constructors and recursors compared | also inductive types and quotient constants | stricter |
 | `pow`, `shiftLeft` on literals | refused when the second argument exceeds 32 bits | refused only when the result exceeds the size bound | accepts more |
 | Resource bounds | an error, that is a rejection | a decline | the verdict does not claim invalidity |
