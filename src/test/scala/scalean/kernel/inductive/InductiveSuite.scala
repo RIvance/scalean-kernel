@@ -353,4 +353,26 @@ final class InductiveSuite extends FunSuite {
       KernelError.UndeclaredLevelParameter(name("u"))
     )
   }
+
+  test("blocks have types, a parameter count and the same parameters") {
+    assertEquals(invalid(inductive(Nil, 0)), InductiveError.EmptyBlock)
+    assertEquals(
+      invalid(Declaration.InductiveDeclaration(Nil, -1, List(inductiveType("T", type0)), isUnsafe = false)),
+      InductiveError.InvalidParameterCount(-1)
+    )
+    assertEquals(
+      invalid(inductive(Nil, 1, inductiveType("A", arrow(nat, type0)), inductiveType("B", arrow(bool, type0)))),
+      InductiveError.ParameterMismatch(name("B"))
+    )
+  }
+
+  test("a block type may occur in a field only as the result of its Π binders") {
+    val former = TestKernel.admit(environment, axiom("F", arrow(type0, type0)))
+    val tree = const("T")
+    val declaration = inductive(Nil, 0, inductiveType("T", type0, "T.mk" -> arrow(const("F")(tree), tree)))
+    assertEquals(
+      TestKernel.rejection(former, declaration),
+      KernelError.InvalidInductive(InductiveError.InvalidOccurrence(name("T.mk"), 0))
+    )
+  }
 }
