@@ -4,7 +4,7 @@ import scala.collection.immutable.LongMap
 
 import scalean.kernel.environment.{ConstantInfo, ConstantVal, RecursorRule}
 import scalean.kernel.term.{Expr, Level, Literal, Name}
-import scalean.source.{SourceDeclaration, SourceError, TableKind}
+import scalean.source.SourceDeclaration
 import scalean.util.Result
 
 /**
@@ -18,43 +18,45 @@ final private[ndjson] case class ExportTables(
   levels: LongMap[Level],
   expressions: LongMap[Expr]
 ) {
-  private type Checked[T] = Result[T, SourceError]
 
-  /** The tables extended by an entry record, or a declaration record resolved against them. */
-  def absorb(record: ExportRecord, line: Long): Checked[(ExportTables, Option[SourceDeclaration])] = {
+  /** The tables extended by the entry a line defines. */
+  def define(entry: TableEntry, line: Long): Checked[ExportTables] = {
     val resolution = Resolution(line)
-    record match {
-      case ExportRecord.NameEntry(index, spec) => {
+    entry match {
+      case TableEntry.Name(index, spec) => {
         for {
           name <- resolution.name(spec)
-          names <- define(this.names, TableKind.Name, index, name, line)
-        } yield (copy(names = names), None)
+          names <- defined(this.names, TableKind.Name, index, name, line)
+        } yield copy(names = names)
       }
-      case ExportRecord.LevelEntry(index, spec) => {
+      case TableEntry.Level(index, spec) => {
         for {
           level <- resolution.level(spec)
-          levels <- define(this.levels, TableKind.Level, index, level, line)
-        } yield (copy(levels = levels), None)
+          levels <- defined(this.levels, TableKind.Level, index, level, line)
+        } yield copy(levels = levels)
       }
-      case ExportRecord.ExprEntry(index, spec) => {
+      case TableEntry.Expression(index, spec) => {
         for {
           expression <- resolution.expression(spec)
-          expressions <- define(this.expressions, TableKind.Expression, index, expression, line)
-        } yield (copy(expressions = expressions), None)
+          expressions <- defined(this.expressions, TableKind.Expression, index, expression, line)
+        } yield copy(expressions = expressions)
       }
-      case declaration => resolution.declaration(declaration).map(resolved => (this, Some(resolved)))
     }
   }
 
-  private def define[T](table: LongMap[T], kind: TableKind, index: Long, value: T, line: Long): Checked[LongMap[T]] = {
-    if table.contains(index) then Result.Err(SourceError.DuplicateDefinition(line, kind, index))
+  /** The declaration a line records, resolved against the tables. */
+  def resolve(declaration: DeclarationRecord, line: Long): Checked[SourceDeclaration] =
+    Resolution(line).declaration(declaration)
+
+  private def defined[T](table: LongMap[T], kind: TableKind, index: Long, value: T, line: Long): Checked[LongMap[T]] = {
+    if table.contains(index) then invalid(NdjsonProblem.DuplicateDefinition(line, kind, index))
     else Result.Ok(table.updated(index, value))
   }
 
   /** Resolution of the references of the record on one line. */
   final private case class Resolution(line: Long) {
     private def lookup[T](table: LongMap[T], kind: TableKind, index: Long): Checked[T] = {
-      Result.fromOption(table.get(index), SourceError.UndefinedReference(line, kind, index))
+      table.get(index).fold(invalid(NdjsonProblem.UndefinedReference(line, kind, index)))(Result.Ok(_))
     }
 
     def nameAt(index: Long): Checked[Name] = lookup(names, TableKind.Name, index)
@@ -123,62 +125,54 @@ final private[ndjson] case class ExportTables(
       case ExprSpec.Annotated(expression) => expressionAt(expression)
     }
 
-    private def constantVal(header: ConstantHeader): Checked[ConstantVal] = {
+    private def constantVal(signature: ConstantSignature): Checked[ConstantVal] = {
       for {
-        name <- nameAt(header.name)
-        levelParams <- namesAt(header.levelParams)
-        tpe <- expressionAt(header.tpe)
+        name <- nameAt(signature.name)
+        levelParams <- namesAt(signature.levelParams)
+        tpe <- expressionAt(signature.tpe)
       } yield ConstantVal(name, levelParams, tpe)
     }
 
-    def declaration(record: ExportRecord): Checked[SourceDeclaration] = record match {
-      case ExportRecord.Metadata(version, exporter, leanVersion) => {
-        if version == NdjsonSource.formatVersion then
-          Result.Ok(SourceDeclaration.Header(version, exporter, leanVersion))
-        else Result.Err(SourceError.UnsupportedFormat(version))
+    def declaration(record: DeclarationRecord): Checked[SourceDeclaration] = record match {
+      case DeclarationRecord.Axiom(signature, isUnsafe) => {
+        constantVal(signature).map(value => SourceDeclaration.Constant(ConstantInfo.Axiom(value, isUnsafe)))
       }
-      case ExportRecord.Axiom(header, isUnsafe) => {
-        constantVal(header).map(value => SourceDeclaration.Constant(ConstantInfo.Axiom(value, isUnsafe)))
-      }
-      case ExportRecord.Definition(header, body, hints, safety, all) => {
+      case DeclarationRecord.Definition(signature, body, hints, safety, all) => {
         for {
-          value <- constantVal(header)
+          value <- constantVal(signature)
           resolvedBody <- expressionAt(body)
           allNames <- namesAt(all)
         } yield SourceDeclaration.Constant(ConstantInfo.Definition(value, resolvedBody, hints, safety, allNames))
       }
-      case ExportRecord.Theorem(header, body, all) => {
+      case DeclarationRecord.Theorem(signature, body, all) => {
         for {
-          value <- constantVal(header)
+          value <- constantVal(signature)
           resolvedBody <- expressionAt(body)
           allNames <- namesAt(all)
         } yield SourceDeclaration.Constant(ConstantInfo.Theorem(value, resolvedBody, allNames))
       }
-      case ExportRecord.Opaque(header, body, isUnsafe, all) => {
+      case DeclarationRecord.Opaque(signature, body, isUnsafe, all) => {
         for {
-          value <- constantVal(header)
+          value <- constantVal(signature)
           resolvedBody <- expressionAt(body)
           allNames <- namesAt(all)
         } yield SourceDeclaration.Constant(ConstantInfo.Opaque(value, resolvedBody, isUnsafe, allNames))
       }
-      case ExportRecord.Quotient(header, kind) => {
-        constantVal(header).map(value => SourceDeclaration.Constant(ConstantInfo.Quotient(value, kind)))
+      case DeclarationRecord.Quotient(signature, kind) => {
+        constantVal(signature).map(value => SourceDeclaration.Constant(ConstantInfo.Quotient(value, kind)))
       }
-      case ExportRecord.Inductive(types, constructors, recursors) => {
+      case DeclarationRecord.Inductive(types, constructors, recursors) => {
         for {
           resolvedTypes <- Result.traverse(types)(inductiveType)
           resolvedConstructors <- Result.traverse(constructors)(constructor)
           resolvedRecursors <- Result.traverse(recursors)(recursor)
         } yield SourceDeclaration.InductiveBlock(resolvedTypes, resolvedConstructors, resolvedRecursors)
       }
-      case ExportRecord.NameEntry(_, _) | ExportRecord.LevelEntry(_, _) | ExportRecord.ExprEntry(_, _) => {
-        throw new IllegalStateException("table entries are not declarations")
-      }
     }
 
     private def inductiveType(record: InductiveTypeRecord): Checked[ConstantInfo.Inductive] = {
       for {
-        value <- constantVal(record.header)
+        value <- constantVal(record.signature)
         all <- namesAt(record.all)
         constructors <- namesAt(record.constructors)
       } yield ConstantInfo.Inductive(
@@ -196,7 +190,7 @@ final private[ndjson] case class ExportTables(
 
     private def constructor(record: ConstructorRecord): Checked[ConstantInfo.Constructor] = {
       for {
-        value <- constantVal(record.header)
+        value <- constantVal(record.signature)
         inductive <- nameAt(record.inductive)
       } yield ConstantInfo.Constructor(
         value,
@@ -210,7 +204,7 @@ final private[ndjson] case class ExportTables(
 
     private def recursor(record: RecursorRecord): Checked[ConstantInfo.Recursor] = {
       for {
-        value <- constantVal(record.header)
+        value <- constantVal(record.signature)
         all <- namesAt(record.all)
         rules <- Result.traverse(record.rules) { rule =>
           for {

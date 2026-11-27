@@ -1,8 +1,7 @@
 package scalean.replay
 
 import scalean.kernel.Kernel
-import scalean.kernel.contract.Admission
-import scalean.kernel.contract.KernelConfig
+import scalean.kernel.contract.{Admission, KernelConfig}
 import scalean.kernel.environment.{
   ConstantInfo,
   ConstantVal,
@@ -14,11 +13,11 @@ import scalean.kernel.environment.{
 }
 import scalean.kernel.quotient.Quotient
 import scalean.kernel.term.Name
-import scalean.source.{DeclarationSource, SourceDeclaration, SourceError}
+import scalean.source.{DeclarationSource, Provenance, SourceDeclaration, SourceError}
 import scalean.util.Result
 
 /** What a successful replay established. */
-final case class ReplaySummary(header: SourceDeclaration.Header, declarations: Long, constants: Int)
+final case class ReplaySummary(provenance: Provenance, declarations: Long, constants: Int)
 
 /**
  * Replays a source: admits its declarations in order and verifies every constant the kernel
@@ -30,36 +29,30 @@ final class Replay(config: KernelConfig) {
     source.fold(ReplayState.initial)(step).flatMap(finish)
   }
 
-  /** The replay so far: the environment, the header, and unsafe or partial definitions awaiting their block. */
+  /** The replay so far: the environment, and unsafe or partial definitions awaiting their block. */
   final private case class ReplayState(
     environment: Environment,
-    header: Option[SourceDeclaration.Header],
     pending: Vector[ConstantInfo.Definition],
     declarations: Long
   )
 
   private object ReplayState {
-    val initial: ReplayState = ReplayState(Environment.empty, None, Vector.empty, 0)
+    val initial: ReplayState = ReplayState(Environment.empty, Vector.empty, 0)
   }
 
   private def invalid[T](problem: StreamProblem): Result[T, ReplayError] =
     Result.Err(ReplayError.InvalidStream(problem))
 
-  private def step(state: ReplayState, declaration: SourceDeclaration): Result[ReplayState, ReplayError] = {
-    (declaration, state.header) match {
-      case (header: SourceDeclaration.Header, None) => Result.Ok(state.copy(header = Some(header)))
-      case (_: SourceDeclaration.Header, Some(_)) => invalid(StreamProblem.RepeatedHeader)
-      case (_, None) => invalid(StreamProblem.MissingHeader)
-      case (SourceDeclaration.Constant(constant), Some(_)) => replayConstant(state, constant)
-      case (block: SourceDeclaration.InductiveBlock, Some(_)) => replayBlock(state, block)
+  private def step(state: ReplayState, declaration: SourceDeclaration): Result[ReplayState, ReplayError] =
+    declaration match {
+      case SourceDeclaration.Constant(constant) => replayConstant(state, constant)
+      case block: SourceDeclaration.InductiveBlock => replayBlock(state, block)
     }
-  }
 
-  private def finish(state: ReplayState): Result[ReplaySummary, ReplayError] = {
-    (state.header, state.pending.headOption) match {
-      case (None, _) => invalid(StreamProblem.MissingHeader)
-      case (_, Some(first)) => invalid(StreamProblem.IncompleteMutualBlock(missingFrom(first.all, state.pending)))
-      case (Some(header), None) => Result.Ok(ReplaySummary(header, state.declarations, state.environment.size))
+  private def finish(provenance: Provenance, state: ReplayState): Result[ReplaySummary, ReplayError] = {
+    state.pending.headOption match {
+      case Some(first) => invalid(StreamProblem.IncompleteMutualBlock(missingFrom(first.all, state.pending)))
+      case None => Result.Ok(ReplaySummary(provenance, state.declarations, state.environment.size))
     }
   }
 

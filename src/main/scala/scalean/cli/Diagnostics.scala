@@ -6,7 +6,7 @@ import scalean.source.SourceError
 /** Human-readable diagnostics for standard error. */
 object Diagnostics {
   def describe(summary: ReplaySummary): String = {
-    val producer = List(summary.header.producer, summary.header.leanVersion).flatten.mkString(", ")
+    val producer = List(summary.provenance.producer, summary.provenance.leanVersion).flatten.mkString(", ")
     val origin = if producer.isEmpty then "" else s" ($producer)"
     s"checked ${summary.declarations} declarations, ${summary.constants} constants$origin"
   }
@@ -24,13 +24,8 @@ object Diagnostics {
 
   def describe(error: SourceError): String = error match {
     case SourceError.Unreadable(detail) => s"unreadable input: $detail"
-    case SourceError.Malformed(line, detail) => s"line $line: malformed JSON: $detail"
-    case SourceError.InvalidRecord(line, problem) => s"line $line: invalid record: $problem"
-    case SourceError.UndefinedReference(line, table, index) =>
-      s"line $line: undefined ${table.toString.toLowerCase} $index"
-    case SourceError.DuplicateDefinition(line, table, index) =>
-      s"line $line: ${table.toString.toLowerCase} $index defined twice"
     case SourceError.UnsupportedFormat(version) => s"unsupported format version $version"
+    case SourceError.Invalid(problem) => problem.describe
   }
 
   def describe(failure: Throwable): String = failure match {

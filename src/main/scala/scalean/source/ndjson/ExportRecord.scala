@@ -2,7 +2,7 @@ package scalean.source.ndjson
 
 import scalean.kernel.environment.{DefinitionSafety, QuotientKind, ReducibilityHints}
 import scalean.kernel.term.{BinderInfo, Natural}
-import scalean.source.{RecordProblem, SourceError}
+import scalean.source.SourceError
 import scalean.util.Result
 
 /** A name defined by a string or numeric segment appended to an earlier name. */
@@ -34,10 +34,10 @@ private[ndjson] enum ExprSpec {
   case Annotated(expression: Long)
 }
 
-final private[ndjson] case class ConstantHeader(name: Long, levelParams: Vector[Long], tpe: Long)
+final private[ndjson] case class ConstantSignature(name: Long, levelParams: Vector[Long], tpe: Long)
 
 final private[ndjson] case class InductiveTypeRecord(
-  header: ConstantHeader,
+  signature: ConstantSignature,
   parameterCount: Int,
   indexCount: Int,
   all: Vector[Long],
@@ -49,7 +49,7 @@ final private[ndjson] case class InductiveTypeRecord(
 )
 
 final private[ndjson] case class ConstructorRecord(
-  header: ConstantHeader,
+  signature: ConstantSignature,
   inductive: Long,
   index: Int,
   parameterCount: Int,
@@ -60,7 +60,7 @@ final private[ndjson] case class ConstructorRecord(
 final private[ndjson] case class RecursorRuleRecord(constructor: Long, fieldCount: Int, rhs: Long)
 
 final private[ndjson] case class RecursorRecord(
-  header: ConstantHeader,
+  signature: ConstantSignature,
   all: Vector[Long],
   parameterCount: Int,
   indexCount: Int,
@@ -73,21 +73,30 @@ final private[ndjson] case class RecursorRecord(
 
 /** A record whose shape has been validated; references are still indices into the tables. */
 private[ndjson] enum ExportRecord {
-  case Metadata(formatVersion: String, exporter: Option[String], leanVersion: Option[String])
-  case NameEntry(index: Long, spec: NameSpec)
-  case LevelEntry(index: Long, spec: LevelSpec)
-  case ExprEntry(index: Long, spec: ExprSpec)
-  case Axiom(header: ConstantHeader, isUnsafe: Boolean)
+  case Metadata(formatVersion: String, producer: Option[String], leanVersion: Option[String])
+  case Entry(entry: TableEntry)
+  case Declaration(declaration: DeclarationRecord)
+}
+
+/** The definition of one index of one table. */
+private[ndjson] enum TableEntry {
+  case Name(index: Long, spec: NameSpec)
+  case Level(index: Long, spec: LevelSpec)
+  case Expression(index: Long, spec: ExprSpec)
+}
+
+private[ndjson] enum DeclarationRecord {
+  case Axiom(signature: ConstantSignature, isUnsafe: Boolean)
   case Definition(
-    header: ConstantHeader,
+    signature: ConstantSignature,
     value: Long,
     hints: ReducibilityHints,
     safety: DefinitionSafety,
     all: Vector[Long]
   )
-  case Theorem(header: ConstantHeader, value: Long, all: Vector[Long])
-  case Opaque(header: ConstantHeader, value: Long, isUnsafe: Boolean, all: Vector[Long])
-  case Quotient(header: ConstantHeader, kind: QuotientKind)
+  case Theorem(signature: ConstantSignature, value: Long, all: Vector[Long])
+  case Opaque(signature: ConstantSignature, value: Long, isUnsafe: Boolean, all: Vector[Long])
+  case Quotient(signature: ConstantSignature, kind: QuotientKind)
   case Inductive(
     types: Vector[InductiveTypeRecord],
     constructors: Vector[ConstructorRecord],
@@ -97,65 +106,79 @@ private[ndjson] enum ExportRecord {
 
 /** Validation of one decoded line: one payload, its index, and fields within their domains. */
 final private[ndjson] class RecordValidation(line: Long) {
-  private type Checked[T] = Result[T, SourceError]
-
   def validate(exportLine: ExportLine): Checked[ExportRecord] = exportLine.payloads match {
-    case Nil => invalid(RecordProblem.MissingKind)
+    case Nil => invalidRecord(RecordProblem.MissingKind)
     case List(payload) => {
-      (payload.table, exportLine.indices) match {
-        case (None, Nil) => declaration(payload)
-        case (None, _) => invalid(RecordProblem.UnexpectedIndex(payload.key))
-        case (Some(table), List((indexTable, index))) if indexTable == table => entry(payload, index)
-        case (Some(_), Nil) => invalid(RecordProblem.MissingIndex(payload.key))
-        case (Some(_), _) => invalid(RecordProblem.UnexpectedIndex(payload.key))
-      }
-    }
-    case several => invalid(RecordProblem.SeveralKinds(several.map(_.key)))
-  }
-
-  private def entry(payload: Payload, rawIndex: Long): Checked[ExportRecord] = {
-    reference(rawIndex, payload.key).flatMap { index =>
-      payload match {
-        case Payload.NameString(wire) =>
-          reference(wire.pre, "pre").map(prefix => ExportRecord.NameEntry(index, NameSpec.Str(prefix, wire.str)))
-        case Payload.NameNumber(wire) => {
-          for {
-            prefix <- reference(wire.pre, "pre")
-            segment <- natural(wire.i, "i")
-          } yield ExportRecord.NameEntry(index, NameSpec.Num(prefix, segment))
+      (payload, exportLine.indices) match {
+        case (Payload.Metadata(wire), Nil) => Result.Ok(metadata(wire))
+        case (Payload.Declaration(declaration), Nil) => declarationRecord(declaration).map(ExportRecord.Declaration(_))
+        case (Payload.NameEntry(name), List((TableKind.Name, index))) =>
+          entry(index, payload)(nameSpec(name))(TableEntry.Name(_, _))
+        case (Payload.LevelEntry(level), List((TableKind.Level, index))) =>
+          entry(index, payload)(levelSpec(level))(TableEntry.Level(_, _))
+        case (Payload.ExpressionEntry(expression), List((TableKind.Expression, index))) => {
+          entry(index, payload)(expressionSpec(expression))(TableEntry.Expression(_, _))
         }
-        case Payload.LevelSucc(predecessor) =>
-          reference(predecessor, "succ").map(entry => ExportRecord.LevelEntry(index, LevelSpec.Succ(entry)))
-        case Payload.LevelMax(operands) =>
-          pair(operands, "max").map((left, right) => ExportRecord.LevelEntry(index, LevelSpec.Max(left, right)))
-        case Payload.LevelIMax(operands) =>
-          pair(operands, "imax").map((left, right) => ExportRecord.LevelEntry(index, LevelSpec.IMax(left, right)))
-        case Payload.LevelParam(name) =>
-          reference(name, "param").map(entry => ExportRecord.LevelEntry(index, LevelSpec.Param(entry)))
-        case _ => expression(payload).map(ExportRecord.ExprEntry(index, _))
+        case (Payload.Metadata(_) | Payload.Declaration(_), _) =>
+          invalidRecord(RecordProblem.UnexpectedIndex(payload.key))
+        case (_, Nil) => invalidRecord(RecordProblem.MissingIndex(payload.key))
+        case _ => invalidRecord(RecordProblem.UnexpectedIndex(payload.key))
       }
+    }
+    case several => invalidRecord(RecordProblem.SeveralKinds(several.map(_.key)))
+  }
+
+  private def metadata(wire: MetadataWire): ExportRecord = {
+    ExportRecord.Metadata(wire.format.version, wire.exporter.flatMap(_.name), wire.lean.flatMap(_.version))
+  }
+
+  private def entry[S](
+    rawIndex: Long,
+    payload: Payload
+  )(spec: Checked[S])(make: (Long, S) => TableEntry): Checked[ExportRecord] = {
+    for {
+      index <- reference(rawIndex, payload.key)
+      value <- spec
+    } yield ExportRecord.Entry(make(index, value))
+  }
+
+  private def nameSpec(payload: NamePayload): Checked[NameSpec] = payload match {
+    case NamePayload.Str(wire) => reference(wire.pre, "pre").map(NameSpec.Str(_, wire.str))
+    case NamePayload.Num(wire) => {
+      for {
+        prefix <- reference(wire.pre, "pre")
+        segment <- natural(wire.i, "i")
+      } yield NameSpec.Num(prefix, segment)
     }
   }
 
-  private def expression(payload: Payload): Checked[ExprSpec] = payload match {
-    case Payload.BoundVariable(bvar) => count(bvar, "bvar").map(ExprSpec.BVar(_))
-    case Payload.Sort(level) => reference(level, "sort").map(ExprSpec.Sort(_))
-    case Payload.Constant(wire) => {
+  private def levelSpec(payload: LevelPayload): Checked[LevelSpec] = payload match {
+    case LevelPayload.Succ(predecessor) => reference(predecessor, "succ").map(LevelSpec.Succ(_))
+    case LevelPayload.Max(operands) => pair(operands, "max").map(LevelSpec.Max(_, _))
+    case LevelPayload.IMax(operands) => pair(operands, "imax").map(LevelSpec.IMax(_, _))
+    case LevelPayload.Param(name) => reference(name, "param").map(LevelSpec.Param(_))
+  }
+
+  private def expressionSpec(payload: ExpressionPayload): Checked[ExprSpec] = payload match {
+    case ExpressionPayload.BoundVariable(bvar) => count(bvar, "bvar").map(ExprSpec.BVar(_))
+    case ExpressionPayload.Sort(level) => reference(level, "sort").map(ExprSpec.Sort(_))
+    case ExpressionPayload.Constant(wire) => {
       for {
         name <- reference(wire.name, "name")
         levels <- references(wire.us, "us")
       } yield ExprSpec.Const(name, levels)
     }
-    case Payload.Application(wire) => {
+    case ExpressionPayload.Application(wire) => {
       for {
         function <- reference(wire.fn, "fn")
         argument <- reference(wire.arg, "arg")
       } yield ExprSpec.App(function, argument)
     }
-    case Payload.Lambda(wire) =>
+    case ExpressionPayload.Lambda(wire) =>
       binder(wire).map((name, domain, body, info) => ExprSpec.Lambda(name, domain, body, info))
-    case Payload.Pi(wire) => binder(wire).map((name, domain, body, info) => ExprSpec.Pi(name, domain, body, info))
-    case Payload.Let(wire) => {
+    case ExpressionPayload.Pi(wire) =>
+      binder(wire).map((name, domain, body, info) => ExprSpec.Pi(name, domain, body, info))
+    case ExpressionPayload.Let(wire) => {
       for {
         name <- reference(wire.name, "name")
         tpe <- reference(wire.tpe, "type")
@@ -163,77 +186,73 @@ final private[ndjson] class RecordValidation(line: Long) {
         body <- reference(wire.body, "body")
       } yield ExprSpec.Let(name, tpe, value, body)
     }
-    case Payload.Projection(wire) => {
+    case ExpressionPayload.Projection(wire) => {
       for {
         structureName <- reference(wire.typeName, "typeName")
         fieldIndex <- count(wire.idx, "idx")
         struct <- reference(wire.struct, "struct")
       } yield ExprSpec.Projection(structureName, fieldIndex, struct)
     }
-    case Payload.NatLiteral(digits) => {
+    case ExpressionPayload.NatLiteral(digits) => {
       Result.fromOption(
         Natural.fromDecimal(digits),
-        problem(RecordProblem.InvalidNumeral(digits))
+        recordProblem(RecordProblem.InvalidNumeral(digits))
       ).map(ExprSpec.NatLiteral(_))
     }
-    case Payload.StringLiteral(text) => Result.Ok(ExprSpec.StringLiteral(text))
-    case Payload.Annotation(wire) => reference(wire.expr, "expr").map(ExprSpec.Annotated(_))
-    case other => throw new IllegalStateException(s"'${other.key}' is not an expression payload")
+    case ExpressionPayload.StringLiteral(text) => Result.Ok(ExprSpec.StringLiteral(text))
+    case ExpressionPayload.Annotation(wire) => reference(wire.expr, "expr").map(ExprSpec.Annotated(_))
   }
 
-  private def declaration(payload: Payload): Checked[ExportRecord] = payload match {
-    case Payload.Metadata(wire) => {
-      Result.Ok(ExportRecord.Metadata(wire.format.version, wire.exporter.flatMap(_.name), wire.lean.flatMap(_.version)))
-    }
-    case Payload.Axiom(wire) => header(wire.name, wire.levelParams, wire.tpe).map(ExportRecord.Axiom(_, wire.isUnsafe))
-    case Payload.Definition(wire) => {
+  private def declarationRecord(payload: DeclarationPayload): Checked[DeclarationRecord] = payload match {
+    case DeclarationPayload.Axiom(wire) =>
+      signature(wire.name, wire.levelParams, wire.tpe).map(DeclarationRecord.Axiom(_, wire.isUnsafe))
+    case DeclarationPayload.Definition(wire) => {
       for {
-        constantHeader <- header(wire.name, wire.levelParams, wire.tpe)
+        constantSignature <- signature(wire.name, wire.levelParams, wire.tpe)
         value <- reference(wire.value, "value")
         hints <- reducibilityHints(wire.hints)
         safety = wire.safety.value
         all <- references(wire.all, "all")
-      } yield ExportRecord.Definition(constantHeader, value, hints, safety, all)
+      } yield DeclarationRecord.Definition(constantSignature, value, hints, safety, all)
     }
-    case Payload.Theorem(wire) => {
+    case DeclarationPayload.Theorem(wire) => {
       for {
-        constantHeader <- header(wire.name, wire.levelParams, wire.tpe)
+        constantSignature <- signature(wire.name, wire.levelParams, wire.tpe)
         value <- reference(wire.value, "value")
         all <- references(wire.all, "all")
-      } yield ExportRecord.Theorem(constantHeader, value, all)
+      } yield DeclarationRecord.Theorem(constantSignature, value, all)
     }
-    case Payload.Opaque(wire) => {
+    case DeclarationPayload.Opaque(wire) => {
       for {
-        constantHeader <- header(wire.name, wire.levelParams, wire.tpe)
+        constantSignature <- signature(wire.name, wire.levelParams, wire.tpe)
         value <- reference(wire.value, "value")
         all <- references(wire.all, "all")
-      } yield ExportRecord.Opaque(constantHeader, value, wire.isUnsafe, all)
+      } yield DeclarationRecord.Opaque(constantSignature, value, wire.isUnsafe, all)
     }
-    case Payload.Quotient(wire) => {
+    case DeclarationPayload.Quotient(wire) => {
       for {
-        constantHeader <- header(wire.name, wire.levelParams, wire.tpe)
-      } yield ExportRecord.Quotient(constantHeader, wire.kind.value)
+        constantSignature <- signature(wire.name, wire.levelParams, wire.tpe)
+      } yield DeclarationRecord.Quotient(constantSignature, wire.kind.value)
     }
-    case Payload.Inductive(wire) => {
+    case DeclarationPayload.Inductive(wire) => {
       for {
         types <- Result.traverse(wire.types)(inductiveType)
         constructors <- Result.traverse(wire.ctors)(constructor)
         recursors <- Result.traverse(wire.recs)(recursor)
-      } yield ExportRecord.Inductive(types, constructors, recursors)
+      } yield DeclarationRecord.Inductive(types, constructors, recursors)
     }
-    case other => throw new IllegalStateException(s"'${other.key}' is not a declaration payload")
   }
 
   private def inductiveType(wire: InductiveTypeWire): Checked[InductiveTypeRecord] = {
     for {
-      constantHeader <- header(wire.name, wire.levelParams, wire.tpe)
+      constantSignature <- signature(wire.name, wire.levelParams, wire.tpe)
       parameterCount <- count(wire.numParams, "numParams")
       indexCount <- count(wire.numIndices, "numIndices")
       all <- references(wire.all, "all")
       constructors <- references(wire.ctors, "ctors")
       nestedCount <- count(wire.numNested, "numNested")
     } yield InductiveTypeRecord(
-      constantHeader,
+      constantSignature,
       parameterCount,
       indexCount,
       all,
@@ -247,17 +266,17 @@ final private[ndjson] class RecordValidation(line: Long) {
 
   private def constructor(wire: ConstructorWire): Checked[ConstructorRecord] = {
     for {
-      constantHeader <- header(wire.name, wire.levelParams, wire.tpe)
+      constantSignature <- signature(wire.name, wire.levelParams, wire.tpe)
       inductive <- reference(wire.induct, "induct")
       index <- count(wire.cidx, "cidx")
       parameterCount <- count(wire.numParams, "numParams")
       fieldCount <- count(wire.numFields, "numFields")
-    } yield ConstructorRecord(constantHeader, inductive, index, parameterCount, fieldCount, wire.isUnsafe)
+    } yield ConstructorRecord(constantSignature, inductive, index, parameterCount, fieldCount, wire.isUnsafe)
   }
 
   private def recursor(wire: RecursorWire): Checked[RecursorRecord] = {
     for {
-      constantHeader <- header(wire.name, wire.levelParams, wire.tpe)
+      constantSignature <- signature(wire.name, wire.levelParams, wire.tpe)
       all <- references(wire.all, "all")
       parameterCount <- count(wire.numParams, "numParams")
       indexCount <- count(wire.numIndices, "numIndices")
@@ -265,7 +284,7 @@ final private[ndjson] class RecordValidation(line: Long) {
       minorCount <- count(wire.numMinors, "numMinors")
       rules <- Result.traverse(wire.rules)(recursorRule)
     } yield RecursorRecord(
-      constantHeader,
+      constantSignature,
       all,
       parameterCount,
       indexCount,
@@ -285,12 +304,12 @@ final private[ndjson] class RecordValidation(line: Long) {
     } yield RecursorRuleRecord(constructor, fieldCount, rhs)
   }
 
-  private def header(name: Long, levelParams: Vector[Long], tpe: Long): Checked[ConstantHeader] = {
+  private def signature(name: Long, levelParams: Vector[Long], tpe: Long): Checked[ConstantSignature] = {
     for {
       nameIndex <- reference(name, "name")
       parameters <- references(levelParams, "levelParams")
       typeIndex <- reference(tpe, "type")
-    } yield ConstantHeader(nameIndex, parameters, typeIndex)
+    } yield ConstantSignature(nameIndex, parameters, typeIndex)
   }
 
   private def binder(wire: BinderWire): Checked[(Long, Long, Long, BinderInfo)] = {
@@ -320,20 +339,21 @@ final private[ndjson] class RecordValidation(line: Long) {
 
   /** Indices are natural numbers. */
   private def reference(value: Long, field: String): Checked[Long] = {
-    if value >= 0 then Result.Ok(value) else invalid(RecordProblem.OutOfRange(field, BigInt(value)))
+    if value >= 0 then Result.Ok(value) else invalidRecord(RecordProblem.OutOfRange(field, BigInt(value)))
   }
 
   /** Counts, positions and heights are natural numbers that the kernel represents as `Int`. */
   private def count(value: Long, field: String): Checked[Int] = {
     if value >= 0 && value.isValidInt then Result.Ok(value.toInt)
-    else invalid(RecordProblem.OutOfRange(field, BigInt(value)))
+    else invalidRecord(RecordProblem.OutOfRange(field, BigInt(value)))
   }
 
   private def natural(value: BigInt, field: String): Checked[Natural] = {
-    Result.fromOption(Natural.from(value), problem(RecordProblem.OutOfRange(field, value)))
+    Result.fromOption(Natural.from(value), recordProblem(RecordProblem.OutOfRange(field, value)))
   }
 
-  private def problem(recordProblem: RecordProblem): SourceError = SourceError.InvalidRecord(line, recordProblem)
+  private def recordProblem(problem: RecordProblem): SourceError =
+    SourceError.Invalid(NdjsonProblem.InvalidRecord(line, problem))
 
-  private def invalid[T](recordProblem: RecordProblem): Checked[T] = Result.Err(problem(recordProblem))
+  private def invalidRecord[T](problem: RecordProblem): Checked[T] = Result.Err(recordProblem(problem))
 }

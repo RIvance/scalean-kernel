@@ -5,8 +5,6 @@ import scalean.kernel.term.Name
 
 /** What is wrong with the order or grouping of a source's declarations. */
 enum StreamProblem {
-  case MissingHeader
-  case RepeatedHeader
   case OutsideBlock(constant: Name)
   case EmptyBlock
   case DuplicateConstant(constant: Name)

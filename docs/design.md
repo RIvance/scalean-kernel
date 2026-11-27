@@ -70,7 +70,7 @@ configuration.
 | `scalean.kernel.typing` | Checking sessions: inference, reduction, conversion, literal extensions | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.inductive` | Inductive declarations and their recursors | `kernel.typing` |
 | `scalean.kernel` | `Kernel`: admission of declarations | `kernel.inductive`, `kernel.typing`, `kernel.quotient` |
-| `scalean.source` | The input contract: `DeclarationSource`, `SourceDeclaration`, `SourceError` | `kernel.environment` |
+| `scalean.source` | The input contract: `DeclarationSource`, `SourceDeclaration`, `Provenance`, `SourceError`, `InputProblem` | `kernel.environment` |
 | `scalean.source.ndjson` | lean4export NDJSON exports as a declaration source | `source`, jsoniter-scala |
 | `scalean.replay` | Admits a source's declarations and verifies the derived ones | `kernel`, `source` |
 | `scalean.cli` | Command line, verdicts, exit codes, diagnostics | `replay`, `source.ndjson`, scopt |
@@ -513,23 +513,31 @@ Lean's prelude constants; the extensions do not re-verify their definitions.
 
 ```scala
 enum SourceDeclaration {
-  case Header(formatVersion: String, producer: Option[String], leanVersion: Option[String])
   case Constant(constant: ConstantInfo)
   case InductiveBlock(types: Vector[ConstantInfo.Inductive], constructors: Vector[ConstantInfo.Constructor],
     recursors: Vector[ConstantInfo.Recursor])
 }
 
 trait DeclarationSource {
-  def fold[S, E](initial: S)(step: (S, SourceDeclaration) => Result[S, E]): Result[S, E | SourceError]
+  def fold[S, E](initial: S)(step: (S, SourceDeclaration) => Result[S, E]): Result[(Provenance, S), E | SourceError]
+}
+
+enum SourceError {
+  case Unreadable(detail: String)
+  case UnsupportedFormat(version: String)
+  case Invalid(problem: InputProblem)
 }
 ```
 
-A source yields a header and the exported constants, grouped into declarations, in dependency
-order. It owns syntax and reference resolution: every term it yields is complete, every name and
-level resolved. It neither type checks nor decides which constants are derivable; an
-`InductiveBlock` carries a mutual block as the producing environment held it, derived constants
-included. The fold stops at the first failure, keeping the source's errors and the step's apart.
-The replay and the kernel never see the input format.
+A source yields the exported constants, grouped into declarations, in dependency order, and with
+a completed fold its `Provenance` (the producer and Lean version it records). It owns syntax,
+framing and reference resolution: every term it yields is complete, every name and level
+resolved. It neither type checks nor decides which constants are derivable; an `InductiveBlock`
+carries a mutual block as the producing environment held it, derived constants included. The fold
+stops at the first failure, keeping the source's errors and the step's apart. What is wrong with
+a source's content is an `InputProblem` of that source, which describes itself in the source's own
+terms. The replay and the kernel never see the input format, so another source only implements
+`DeclarationSource` and its own problems.
 
 **NDJSON.** `NdjsonSource` implements format version 3.1.0 of lean4export. Each line is one JSON
 value:
@@ -539,8 +547,10 @@ value:
    are errors except in the informational metadata and in the payload of `mdata` annotations.
    Enumerated fields decode into wire enums. `hints` is a string or an object; a codec chooses by
    the next token between the derived codecs of the two forms.
-2. Validation turns the line into an `ExportRecord`: exactly one payload, carrying the index of
-   the table it defines (if any), with indices and counts in range and numerals well formed.
+2. Validation turns the line into an `ExportRecord`: the metadata, an entry of one table, or a
+   declaration, with exactly one payload, the index of the table it defines (if any), indices and
+   counts in range, and ASCII decimal numerals. The first record is the metadata, given once, with
+   the supported format version.
 3. Resolution looks the record's references up in the tables of the lines before it: immutable
    maps from index to name, level and expression, extended by entry records and threaded through
    the fold. Name 0 is the anonymous name and level 0 is `zero`; every other index is defined once
@@ -554,7 +564,6 @@ value:
 The replay folds a source into its state (environment, quotient status, buffered mutual blocks)
 and returns a summary or a `ReplayError`:
 
-- the header comes first and once, with a supported format version;
 - an axiom, safe definition, theorem or opaque constant becomes the corresponding declaration;
   unsafe and partial definitions, which may refer to each other, are buffered until every
   definition their `all` lists has been read, and are then admitted as one mutual declaration in

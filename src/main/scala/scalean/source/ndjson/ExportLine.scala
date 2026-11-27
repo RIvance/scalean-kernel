@@ -5,7 +5,6 @@ import com.github.plokhotnyuk.jsoniter_scala.macros.{CodecMakerConfig, JsonCodec
 
 import scalean.kernel.environment.{DefinitionSafety, QuotientKind}
 import scalean.kernel.term.BinderInfo
-import scalean.source.TableKind
 
 /**
  * One line of a lean4export export as JSON: an optional index and one optional field per record
@@ -45,29 +44,29 @@ final private[ndjson] case class ExportLine(
   /** The payloads present in the line; a well-formed line has exactly one. */
   def payloads: List[Payload] = List(
     meta.map(Payload.Metadata(_)),
-    str.map(Payload.NameString(_)),
-    num.map(Payload.NameNumber(_)),
-    succ.map(Payload.LevelSucc(_)),
-    max.map(Payload.LevelMax(_)),
-    imax.map(Payload.LevelIMax(_)),
-    param.map(Payload.LevelParam(_)),
-    bvar.map(Payload.BoundVariable(_)),
-    sort.map(Payload.Sort(_)),
-    const.map(Payload.Constant(_)),
-    app.map(Payload.Application(_)),
-    lam.map(Payload.Lambda(_)),
-    forallE.map(Payload.Pi(_)),
-    letE.map(Payload.Let(_)),
-    proj.map(Payload.Projection(_)),
-    natVal.map(Payload.NatLiteral(_)),
-    strVal.map(Payload.StringLiteral(_)),
-    mdata.map(Payload.Annotation(_)),
-    axiom.map(Payload.Axiom(_)),
-    definition.map(Payload.Definition(_)),
-    theorem.map(Payload.Theorem(_)),
-    opaque.map(Payload.Opaque(_)),
-    quot.map(Payload.Quotient(_)),
-    inductive.map(Payload.Inductive(_))
+    str.map(wire => Payload.NameEntry(NamePayload.Str(wire))),
+    num.map(wire => Payload.NameEntry(NamePayload.Num(wire))),
+    succ.map(predecessor => Payload.LevelEntry(LevelPayload.Succ(predecessor))),
+    max.map(operands => Payload.LevelEntry(LevelPayload.Max(operands))),
+    imax.map(operands => Payload.LevelEntry(LevelPayload.IMax(operands))),
+    param.map(name => Payload.LevelEntry(LevelPayload.Param(name))),
+    bvar.map(index => Payload.ExpressionEntry(ExpressionPayload.BoundVariable(index))),
+    sort.map(level => Payload.ExpressionEntry(ExpressionPayload.Sort(level))),
+    const.map(wire => Payload.ExpressionEntry(ExpressionPayload.Constant(wire))),
+    app.map(wire => Payload.ExpressionEntry(ExpressionPayload.Application(wire))),
+    lam.map(wire => Payload.ExpressionEntry(ExpressionPayload.Lambda(wire))),
+    forallE.map(wire => Payload.ExpressionEntry(ExpressionPayload.Pi(wire))),
+    letE.map(wire => Payload.ExpressionEntry(ExpressionPayload.Let(wire))),
+    proj.map(wire => Payload.ExpressionEntry(ExpressionPayload.Projection(wire))),
+    natVal.map(digits => Payload.ExpressionEntry(ExpressionPayload.NatLiteral(digits))),
+    strVal.map(text => Payload.ExpressionEntry(ExpressionPayload.StringLiteral(text))),
+    mdata.map(wire => Payload.ExpressionEntry(ExpressionPayload.Annotation(wire))),
+    axiom.map(wire => Payload.Declaration(DeclarationPayload.Axiom(wire))),
+    definition.map(wire => Payload.Declaration(DeclarationPayload.Definition(wire))),
+    theorem.map(wire => Payload.Declaration(DeclarationPayload.Theorem(wire))),
+    opaque.map(wire => Payload.Declaration(DeclarationPayload.Opaque(wire))),
+    quot.map(wire => Payload.Declaration(DeclarationPayload.Quotient(wire))),
+    inductive.map(wire => Payload.Declaration(DeclarationPayload.Inductive(wire)))
   ).flatten
 
   /** The index fields present in the line, with the table each indexes. */
@@ -78,71 +77,61 @@ final private[ndjson] case class ExportLine(
   ).flatten
 }
 
-/** The payload of one line, as decoded from JSON. */
+/** The payload of one line, as decoded from JSON: the metadata, an entry of one of the tables, or a declaration. */
 private[ndjson] enum Payload {
   case Metadata(wire: MetadataWire)
-  case NameString(wire: NameStringWire)
-  case NameNumber(wire: NameNumberWire)
-  case LevelSucc(predecessor: Long)
-  case LevelMax(operands: (Long, Long))
-  case LevelIMax(operands: (Long, Long))
-  case LevelParam(name: Long)
-  case BoundVariable(index: Long)
-  case Sort(level: Long)
-  case Constant(wire: ConstantWire)
-  case Application(wire: ApplicationWire)
-  case Lambda(wire: BinderWire)
-  case Pi(wire: BinderWire)
-  case Let(wire: LetWire)
-  case Projection(wire: ProjectionWire)
-  case NatLiteral(digits: String)
-  case StringLiteral(text: String)
-  case Annotation(wire: AnnotationWire)
-  case Axiom(wire: AxiomWire)
-  case Definition(wire: DefinitionWire)
-  case Theorem(wire: TheoremWire)
-  case Opaque(wire: OpaqueWire)
-  case Quotient(wire: QuotientWire)
-  case Inductive(wire: InductiveWire)
-
-  /** The table whose index the payload defines, if it defines one. */
-  def table: Option[TableKind] = this match {
-    case NameString(_) | NameNumber(_) => Some(TableKind.Name)
-    case LevelSucc(_) | LevelMax(_) | LevelIMax(_) | LevelParam(_) => Some(TableKind.Level)
-    case BoundVariable(_) | Sort(_) | Constant(_) | Application(_) | Lambda(_) | Pi(_) | Let(_) | Projection(_) |
-    NatLiteral(_) | StringLiteral(_) | Annotation(_) => {
-      Some(TableKind.Expression)
-    }
-    case Metadata(_) | Axiom(_) | Definition(_) | Theorem(_) | Opaque(_) | Quotient(_) | Inductive(_) => None
-  }
+  case NameEntry(payload: NamePayload)
+  case LevelEntry(payload: LevelPayload)
+  case ExpressionEntry(payload: ExpressionPayload)
+  case Declaration(payload: DeclarationPayload)
 
   /** The key of the payload in the format, for diagnostics. */
   def key: String = this match {
     case Metadata(_) => "meta"
-    case NameString(_) => "str"
-    case NameNumber(_) => "num"
-    case LevelSucc(_) => "succ"
-    case LevelMax(_) => "max"
-    case LevelIMax(_) => "imax"
-    case LevelParam(_) => "param"
-    case BoundVariable(_) => "bvar"
-    case Sort(_) => "sort"
-    case Constant(_) => "const"
-    case Application(_) => "app"
-    case Lambda(_) => "lam"
-    case Pi(_) => "forallE"
-    case Let(_) => "letE"
-    case Projection(_) => "proj"
-    case NatLiteral(_) => "natVal"
-    case StringLiteral(_) => "strVal"
-    case Annotation(_) => "mdata"
-    case Axiom(_) => "axiom"
-    case Definition(_) => "def"
-    case Theorem(_) => "thm"
-    case Opaque(_) => "opaque"
-    case Quotient(_) => "quot"
-    case Inductive(_) => "inductive"
+    case NameEntry(payload) => payload.key
+    case LevelEntry(payload) => payload.key
+    case ExpressionEntry(payload) => payload.key
+    case Declaration(payload) => payload.key
   }
+}
+
+/** An entry of the name table, with its key in the format. */
+private[ndjson] enum NamePayload(val key: String) {
+  case Str(wire: NameStringWire) extends NamePayload("str")
+  case Num(wire: NameNumberWire) extends NamePayload("num")
+}
+
+/** An entry of the level table, with its key in the format. */
+private[ndjson] enum LevelPayload(val key: String) {
+  case Succ(predecessor: Long) extends LevelPayload("succ")
+  case Max(operands: (Long, Long)) extends LevelPayload("max")
+  case IMax(operands: (Long, Long)) extends LevelPayload("imax")
+  case Param(name: Long) extends LevelPayload("param")
+}
+
+/** An entry of the expression table, with its key in the format. */
+private[ndjson] enum ExpressionPayload(val key: String) {
+  case BoundVariable(index: Long) extends ExpressionPayload("bvar")
+  case Sort(level: Long) extends ExpressionPayload("sort")
+  case Constant(wire: ConstantWire) extends ExpressionPayload("const")
+  case Application(wire: ApplicationWire) extends ExpressionPayload("app")
+  case Lambda(wire: BinderWire) extends ExpressionPayload("lam")
+  case Pi(wire: BinderWire) extends ExpressionPayload("forallE")
+  case Let(wire: LetWire) extends ExpressionPayload("letE")
+  case Projection(wire: ProjectionWire) extends ExpressionPayload("proj")
+  case NatLiteral(digits: String) extends ExpressionPayload("natVal")
+  case StringLiteral(text: String) extends ExpressionPayload("strVal")
+  case Annotation(wire: AnnotationWire) extends ExpressionPayload("mdata")
+}
+
+/** A declaration, with its key in the format. */
+private[ndjson] enum DeclarationPayload(val key: String) {
+  case Axiom(wire: AxiomWire) extends DeclarationPayload("axiom")
+  case Definition(wire: DefinitionWire) extends DeclarationPayload("def")
+  case Theorem(wire: TheoremWire) extends DeclarationPayload("thm")
+  case Opaque(wire: OpaqueWire) extends DeclarationPayload("opaque")
+  case Quotient(wire: QuotientWire) extends DeclarationPayload("quot")
+  case Inductive(wire: InductiveWire) extends DeclarationPayload("inductive")
 }
 
 final private[ndjson] case class MetadataWire(
