@@ -32,7 +32,16 @@ final class ReductionSuite extends FunSuite, KernelAssertions {
           0,
           inductiveType("Box", prop, "Box.intro" -> pi("n", nat)(_ => pi("h", const("True"))(_ => const("Box"))))
         ),
-        axiom("box", const("Box"))
+        axiom("box", const("Box")),
+        axiom("P", arrow(nat, prop)),
+        axiom("Q", arrow(bool, prop)),
+        axiom("p₁₀₂₄", const("P")(natural(1024))),
+        definition(
+          "eagerReduce",
+          implicitPi("α", sort(u))(alpha => arrow(alpha, alpha)),
+          lambda("α", sort(u))(alpha => lambda("a", alpha)(a => a)),
+          "u"
+        )
       )
   ).foldLeft(environment)(TestKernel.admit)
 
@@ -145,5 +154,44 @@ final class ReductionSuite extends FunSuite, KernelAssertions {
     assertEquals(whnfOf(induction), const("True.intro"))
     val stuck = const("Quot.ind", one)(nat, relation, beta, motiveProof)
     assertEquals(whnfOf(stuck), stuck)
+  }
+
+  /** `eagerReduce.{0} (tpe) (proof)`, or the proof alone. */
+  private def argument(tpe: Expr, proof: Expr, eager: Boolean): Expr = {
+    if eager then const("eagerReduce", Level.Zero)(tpe, proof) else proof
+  }
+
+  test("an eagerReduce argument has its type compared with arithmetic under local definitions") {
+    // let y := 2; (fun (h : P (y ^ 10)) => h) p₁₀₂₄
+    def proof(eager: Boolean): Expr = let("y", nat, natural(2)) { y =>
+      val expected = const("P")(const("Nat.pow")(y, natural(10)))
+      lambda("h", expected)(h => h)(argument(const("P")(natural(1024)), const("p₁₀₂₄"), eager))
+    }
+    val claim = const("P")(natural(1024))
+    TestKernel.add(context, theorem("eager", claim, proof(eager = true)))
+    assert(
+      clue(TestKernel.rejection(context, theorem("lazy", claim, proof(eager = false))))
+        .isInstanceOf[KernelError.ArgumentTypeMismatch]
+    )
+  }
+
+  test("an eagerReduce argument has Bool.true decided by reduction under local definitions") {
+    // let y := 2; fun (x : Q (y ^ 10 ≤ 2000)) => (fun (h : Q true) => h) x
+    val bound = (base: Expr) => const("Nat.ble")(const("Nat.pow")(base, natural(10)), natural(2000))
+    def proof(eager: Boolean): Expr = let("y", nat, natural(2)) { y =>
+      val assumption = const("Q")(bound(y))
+      lambda("x", assumption)(x => lambda("h", const("Q")(const("Bool.true")))(h => h)(argument(assumption, x, eager)))
+    }
+    val claim = arrow(const("Q")(bound(natural(2))), const("Q")(const("Bool.true")))
+    TestKernel.add(context, theorem("eager", claim, proof(eager = true)))
+    assert(
+      clue(TestKernel.rejection(context, theorem("lazy", claim, proof(eager = false))))
+        .isInstanceOf[KernelError.ArgumentTypeMismatch]
+    )
+  }
+
+  test("closed terms are decided by arithmetic and reflection without eager reduction") {
+    assertConvertible(const("Nat.ble")(natural(3), natural(4)), const("Bool.true"), bool)
+    assertConvertible(const("Nat.pow")(natural(2), natural(10)), natural(1024))
   }
 }

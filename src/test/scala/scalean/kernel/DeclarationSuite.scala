@@ -90,4 +90,75 @@ final class DeclarationSuite extends FunSuite {
     )
     assert(environment.isQuotientDeclared)
   }
+
+  private def definitionOf(dotted: String, value: Expr, safety: DefinitionSafety): Declaration = {
+    val constant = ConstantVal(name(dotted), Nil, nat)
+    Declaration.DefinitionDeclaration(ConstantInfo.Definition(
+      constant,
+      value,
+      ReducibilityHints.Opaque,
+      safety,
+      List(name(dotted))
+    ))
+  }
+
+  test("partial constants are used only by partial and unsafe declarations") {
+    val partial = TestKernel.admit(
+      environment,
+      Declaration.MutualDefinitionDeclaration(List(recursive("loop", DefinitionSafety.Partial)))
+    )
+    val call = const("loop")(natural(0))
+    def rejected(declaration: Declaration): KernelError = TestKernel.rejection(partial, declaration)
+    assertEquals(
+      rejected(definitionOf("safe", call, DefinitionSafety.Safe)),
+      KernelError.PartialReference(name("loop"))
+    )
+    assertEquals(
+      rejected(definitionOf("single", call, DefinitionSafety.Partial)),
+      KernelError.PartialReference(name("loop"))
+    )
+    assertEquals(
+      rejected(theorem("t", equality(nat, call, call), refl(nat, call))),
+      KernelError.PartialReference(name("loop"))
+    )
+    TestKernel.add(partial, definitionOf("unsafe", call, DefinitionSafety.Unsafe))
+    val caller: ConstantInfo.Definition =
+      recursive("caller", DefinitionSafety.Partial).copy(body = lambda("n", nat)(_ => call))
+    TestKernel.add(partial, Declaration.MutualDefinitionDeclaration(List(caller)))
+  }
+
+  test("unsafe constants are used only by unsafe declarations") {
+    val withUnsafe =
+      TestKernel.admit(environment, Declaration.DefinitionDeclaration(recursive("spin", DefinitionSafety.Unsafe)))
+    val call = const("spin")(natural(0))
+    def rejected(declaration: Declaration): KernelError = TestKernel.rejection(withUnsafe, declaration)
+    assertEquals(rejected(definitionOf("safe", call, DefinitionSafety.Safe)), KernelError.UnsafeReference(name("spin")))
+    val other: ConstantInfo.Definition =
+      recursive("other", DefinitionSafety.Partial).copy(body = lambda("n", nat)(_ => call))
+    assertEquals(
+      rejected(Declaration.MutualDefinitionDeclaration(List(other))),
+      KernelError.UnsafeReference(name("spin"))
+    )
+    TestKernel.add(withUnsafe, definitionOf("unsafe", call, DefinitionSafety.Unsafe))
+    TestKernel.add(withUnsafe, unsafeAxiom("U", equality(nat, call, call)))
+  }
+
+  test("mutual blocks are non-empty, of one safety and one set of universe parameters, with distinct names") {
+    def invalid(definitions: ConstantInfo.Definition*): KernelError = {
+      rejection(Declaration.MutualDefinitionDeclaration(definitions.toList))
+    }
+    val (first, second) = (recursive("first", DefinitionSafety.Unsafe), recursive("second", DefinitionSafety.Partial))
+    assertEquals(invalid(), KernelError.InvalidMutualDefinitions(MutualDefinitionError.EmptyBlock))
+    assertEquals(invalid(first, second), KernelError.InvalidMutualDefinitions(MutualDefinitionError.MixedSafety))
+    val polymorphic: ConstantInfo.Definition =
+      first.copy(value = first.value.copy(name = name("third"), levelParams = List(name("u"))))
+    assertEquals(
+      invalid(first, polymorphic),
+      KernelError.InvalidMutualDefinitions(MutualDefinitionError.MixedLevelParameters)
+    )
+    assertEquals(
+      invalid(first, first),
+      KernelError.InvalidMutualDefinitions(MutualDefinitionError.DuplicateName(name("first")))
+    )
+  }
 }
