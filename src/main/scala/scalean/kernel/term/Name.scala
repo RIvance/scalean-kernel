@@ -30,11 +30,14 @@ enum Name {
       }
   }
 
-  /** Lean's `append_after(i)`: `_i` appended to the last string segment (`u` becomes `u_1`). */
-  def withIndexSuffix(index: Int): Name = this match {
-    case Name.Str(prefix, segment) => Name.Str(prefix, s"${segment}_$index")
-    case _ => Name.Str(this, s"_$index")
+  /** Lean's `append_after(suffix)`: the suffix appended to the last string segment. */
+  def withSuffix(suffix: String): Name = this match {
+    case Name.Str(prefix, segment) => Name.Str(prefix, segment + suffix)
+    case _ => Name.Str(this, suffix)
   }
+
+  /** Lean's `append_after(i)`: `_i` appended to the last string segment (`u` becomes `u_1`). */
+  def withIndexSuffix(index: Int): Name = withSuffix(s"_$index")
 
   /** The name whose segments are those of `this` followed by those of `suffix`. */
   def append(suffix: Name): Name = suffix match {

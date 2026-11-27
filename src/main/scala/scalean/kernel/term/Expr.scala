@@ -3,6 +3,19 @@ package scalean.kernel.term
 import scala.annotation.tailrec
 import scala.util.hashing.MurmurHash3
 
+/** The verdict of a top-down search on one subterm. */
+enum Search[+A] {
+
+  /** Record a finding here and do not look inside. */
+  case Found(value: A)
+
+  /** Neither record nor look inside. */
+  case Skip
+
+  /** Look inside. */
+  case Descend
+}
+
 /** Which binder a telescope of locals is closed with. */
 enum BinderKind {
   case Lambda, Pi
@@ -144,6 +157,9 @@ enum Expr {
 
   /** Whether some subterm, at its binder depth, satisfies the predicate. */
   def existsSubterm(predicate: (Expr, Int) => Boolean): Boolean = Binding.existsSubterm(this, predicate)
+
+  /** The findings of a top-down search, in traversal order (see `Search`). */
+  def collect[A](select: (Expr, Int) => Search[A]): List[A] = Binding.collect(this)(select)
 
   /** Top-down rewriting: `rule(subterm, depth)` returns a replacement, or `None` to descend. */
   def rewrite(rule: (Expr, Int) => Option[Expr]): Expr = Binding.rewrite(this)(rule)

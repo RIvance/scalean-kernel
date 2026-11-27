@@ -80,6 +80,32 @@ private[term] object Binding {
     visit(term, 0)
   }
 
+  /**
+   * The findings of a top-down search: `select(subterm, depth)` finds a value at a subterm, skips
+   * it, or descends into its children. Findings come in traversal order; a shared node is searched
+   * once per binder depth.
+   */
+  def collect[A](term: Expr)(select: (Expr, Int) => Search[A]): List[A] = {
+    val searched = Memo[NodeAtDepth, List[A]]()
+
+    def visit(subterm: Expr, depth: Int): List[A] = select(subterm, depth) match {
+      case Search.Found(value) => List(value)
+      case Search.Skip => Nil
+      case Search.Descend => {
+        searched(NodeAtDepth(subterm, depth)) {
+          subterm match {
+            case Expr.Lambda(_, domain, body, _) => visit(domain, depth) ++ visit(body, depth + 1)
+            case Expr.Pi(_, domain, body, _) => visit(domain, depth) ++ visit(body, depth + 1)
+            case Expr.Let(_, tpe, value, body) => visit(tpe, depth) ++ visit(value, depth) ++ visit(body, depth + 1)
+            case _ => subterm.children.flatMap(visit(_, depth))
+          }
+        }
+      }
+    }
+
+    visit(term, 0)
+  }
+
   /** A substituted value lands under `depth` binders, so its own loose variables shift by `depth`. */
   def instantiate(term: Expr, values: IndexedSeq[Expr], reversed: Boolean): Expr = {
     if values.isEmpty then term
