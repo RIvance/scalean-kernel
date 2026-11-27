@@ -82,7 +82,7 @@ final class ConversionSuite extends FunSuite, KernelAssertions {
   }
 
   test("literal arithmetic beyond the configured bound is declined, not rejected") {
-    val bounded = KernelConfig(natLiteralByteLimit = 2)
+    val bounded = KernelConfig.of(2).get
     reflexivity(mul(natural(1000), natural(1000)), natural(0), nat, one, bounded) match {
       case Result.Err(error) => assert(error.isResourceLimit, clue(error))
       case Result.Ok(_) => fail("the product exceeds the bound")

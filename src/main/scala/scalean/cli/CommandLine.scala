@@ -2,7 +2,7 @@ package scalean.cli
 
 import java.nio.file.Path
 
-import scopt.OParser
+import scopt.{OParser, Read}
 
 import scalean.kernel.contract.KernelConfig
 
@@ -10,11 +10,11 @@ import scalean.kernel.contract.KernelConfig
  * The options of a run.
  *
  * @param input the export to check; `None` reads standard input
- * @param natLiteralByteLimit the bound on `Nat` literals passed to the kernel
+ * @param config the kernel's options
  * @param stackSize the stack size of the checking thread, in bytes
  * @param verbose whether to report what was checked on standard error
  */
-final case class Options(input: Option[Path], natLiteralByteLimit: Long, stackSize: Long, verbose: Boolean)
+final case class Options(input: Option[Path], config: KernelConfig, stackSize: Long, verbose: Boolean)
 
 object CommandLine {
   val command: String = "scalean-kernel"
@@ -31,8 +31,13 @@ object CommandLine {
   /** The exit code of an invalid command line, distinct from every verdict. */
   val usageExitCode: Int = 64
 
-  private val defaults: Options = {
-    Options(None, KernelConfig.default.natLiteralByteLimit, defaultStackSize, verbose = false)
+  private val defaults: Options = Options(None, KernelConfig.default, defaultStackSize, verbose = false)
+
+  /** A `Nat` literal bound in bytes, as a kernel configuration. */
+  private given Read[KernelConfig] = Read.reads { bytes =>
+    KernelConfig.of(bytes.toLong).getOrElse {
+      throw new IllegalArgumentException(s"the bound must lie between 1 and ${KernelConfig.largestNatLiteralByteLimit}")
+    }
   }
 
   private val parser: OParser[Unit, Options] = {
@@ -41,14 +46,12 @@ object CommandLine {
     OParser.sequence(
       programName(command),
       head(command, "checks Lean 4 environments exported by lean4export"),
-      opt[Long]("nat-literal-limit")
+      opt[KernelConfig]("nat-literal-limit")
         .valueName("BYTES")
-        .text(s"the largest Nat literal the kernel accepts or computes (default ${defaults.natLiteralByteLimit})")
-        .validate { bytes =>
-          if bytes > 0 && bytes <= KernelConfig.largestNatLiteralByteLimit then success
-          else failure(s"the Nat literal limit must lie between 1 and ${KernelConfig.largestNatLiteralByteLimit}")
-        }
-        .action((bytes, options) => options.copy(natLiteralByteLimit = bytes)),
+        .text(
+          s"the largest Nat literal the kernel accepts or computes (default ${defaults.config.natLiteralByteLimit})"
+        )
+        .action((config, options) => options.copy(config = config)),
       opt[Long]("stack-size")
         .valueName("BYTES")
         .text(s"the stack size of the checking thread (default $defaultStackSize)")

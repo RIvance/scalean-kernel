@@ -2,7 +2,6 @@ package scalean.cli
 
 import java.util.concurrent.{ExecutionException, FutureTask}
 
-import scalean.kernel.contract.KernelConfig
 import scalean.replay.{Replay, ReplayError}
 import scalean.source.SourceError
 import scalean.source.ndjson.NdjsonSource
@@ -47,7 +46,7 @@ final class Check(options: Options) {
 
   private def replay(): Verdict = {
     val source = options.input.fold(NdjsonSource.fromStream(System.in))(NdjsonSource.fromPath)
-    Replay(KernelConfig(options.natLiteralByteLimit)).run(source) match {
+    Replay(options.config).run(source) match {
       case Result.Ok(summary) => {
         if options.verbose then Console.err.println(Diagnostics.describe(summary))
         Verdict.Accepted
