@@ -1,0 +1,596 @@
+# scalean-kernel design
+
+scalean-kernel is an independent implementation of the Lean 4 kernel in Scala 3: the type checker
+that decides whether declarations are well typed in Lean's type theory. It checks environments
+exported in lean4export's NDJSON format, re-checking every declaration and regenerating
+everything the kernel derives instead of trusting the export.
+
+**Reference.** The kernel of Lean v4.35/v4.36 (C++, `src/kernel`). Rules are cited by the
+reference's function names (`is_def_eq_core`, `inductive_reduce_rec`, …); §17 lists every
+deliberate deviation.
+
+**Priorities.** Soundness first: no ill-typed declaration is accepted. Then completeness with
+respect to the reference: what it accepts is accepted. Then clarity: the code reads like the rules
+it implements. Algorithms stay polynomial wherever the reference's are; beyond that, no design
+choice is made for speed.
+
+## 1. Scope
+
+- Universe levels; sorts, constants, Π, λ, `let`, applications, projections and literals.
+- Definitional equality with β, δ, ζ, η, ι (recursors, K-like reduction, structure η on major
+  premises), proof irrelevance, structure and unit η, quotient reduction.
+- Mutual and nested inductive types with generated recursors; the quotient package; the `Nat`
+  and `String` literal extensions.
+- Axioms, definitions, theorems, opaque constants, mutual unsafe and partial definitions, and
+  the safety rules relating them.
+- Verification that every derived constant of an export (inductive types, constructors,
+  recursors, quotient constants) equals the one the kernel derives.
+
+Out of scope: elaboration, tactics, and native evaluation (`Lean.reduceBool`, `Lean.reduceNat`).
+The reference kernel has no native evaluation either; proofs that need it fail to type check in
+both.
+
+## 2. Principles
+
+**Values and owners.** Names, levels, terms, constants and environments are immutable values.
+Behaviour intrinsic to a value is a method of its type (`term.instantiate(…)`,
+`level.isNeverZero`); relations between peers are neutral functions (`LevelOrder.isGeq(l₁, l₂)`).
+State exists only in services with a stated lifetime: a checking session (one declaration), a
+source fold (one input), a replay (one run). It is private and never escapes.
+
+**Sharing.** Lean terms share subterms: an export, and every environment, describes a DAG whose
+unfolding as a tree can be exponentially large. A computation that recurses into subterms
+without regard to sharing is therefore exponential in the depth of a term. This is the only
+reason the kernel memoizes (§16): derived properties are fields of each node; a traversal
+remembers its result per node and binder depth, and a comparison per pair of nodes; a checking
+session remembers what it has inferred, reduced and proven equal.
+
+**Fidelity where observable.** Where the reference's choices can be observed, the kernel makes
+the same ones: generated constants are compared with exported ones structurally, so universe
+simplification and generated names follow the reference exactly; the order of conversion steps
+determines which equalities are found and whether checking terminates, so it follows the
+reference exactly.
+
+**Failures.** Recoverable failures are structured values (`Result[T, E]` with error enums).
+Inside one kernel operation they propagate through a typed capability (§6); exceptions signal
+violated internal invariants only. The kernel performs no I/O and reads no process
+configuration.
+
+## 3. Architecture
+
+### 3.1 Packages
+
+| Package | Responsibility | Depends on |
+|---|---|---|
+| `scalean.util` | `Result`, `Memo` | — |
+| `scalean.kernel.term` | Names, natural numbers, levels, literals, terms and their operations | `util` |
+| `scalean.kernel.environment` | Constants, declarations, the environment | `kernel.term` |
+| `scalean.kernel.contract` | What every kernel operation shares: `KernelError`, `KernelConfig`, `KernelScope` | `kernel.term`, `util` |
+| `scalean.kernel.quotient` | The quotient package | `kernel.contract`, `kernel.environment` |
+| `scalean.kernel.typing` | Checking sessions: inference, reduction, conversion, literal extensions | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
+| `scalean.kernel.inductive` | Inductive declarations and their recursors | `kernel.typing` |
+| `scalean.kernel` | `Kernel`: admission of declarations | `kernel.inductive`, `kernel.typing`, `kernel.quotient` |
+| `scalean.source` | The input contract: `DeclarationSource`, `SourceDeclaration`, `SourceError` | `kernel.environment` |
+| `scalean.source.ndjson` | lean4export NDJSON exports as a declaration source | `source`, jsoniter-scala |
+| `scalean.replay` | Admits a source's declarations and verifies the derived ones | `kernel`, `source` |
+| `scalean.cli` | Command line, verdicts, exit codes, diagnostics | `replay`, `source.ndjson`, scopt |
+
+### 3.2 Data flow
+
+```text
+NDJSON line ─jsoniter-scala─▶ ExportLine ─validate─▶ ExportRecord ─resolve─▶ SourceDeclaration
+                                                                                     │
+Environment₀ ─Kernel.add─▶ Environment₁ ─Kernel.add─▶ …   (replay)  ◀────────────────┘
+                                                      └─▶ verdict ─▶ exit code
+```
+
+### 3.3 Trusted base
+
+Soundness depends on `scalean.kernel`, on the replay's comparison of derived constants, and on
+the resolution of export indices into terms (a mistake there changes what is checked). JSON
+decoding below resolution and the rendering of diagnostics are not trusted.
+
+## 4. Terms (`scalean.kernel.term`)
+
+### 4.1 Names
+
+```scala
+enum Name {
+  case Anonymous
+  case Str(prefix: Name, segment: String)
+  case Num(prefix: Name, segment: Natural)
+}
+```
+
+Structural equality. Operations: `str`, `num`, `isPrefixOf`, `replacePrefix`, `append`, and
+`withIndexSuffix(i)`, the reference's `append_after(i)` (`u` becomes `u_1`).
+
+### 4.2 Natural numbers
+
+`Natural` is an opaque type over `BigInt`, constructed only from non-negative values. It owns
+Lean's `Nat` semantics: truncated subtraction, `x / 0 = 0`, `x % 0 = x`, `gcd`, bitwise
+operations, shifts, powers, and its size in bits and bytes.
+
+### 4.3 Universe levels
+
+```scala
+enum Level {
+  case Zero
+  case Succ(predecessor: Level)
+  case Max(left: Level, right: Level)
+  case IMax(left: Level, right: Level)
+  case Param(name: Name)
+}
+```
+
+For a valuation σ of the parameters:
+
+```text
+⟦zero⟧σ = 0      ⟦succ ℓ⟧σ = ⟦ℓ⟧σ + 1      ⟦max a b⟧σ = max(⟦a⟧σ, ⟦b⟧σ)      ⟦param p⟧σ = σ(p)
+⟦imax a b⟧σ = 0 if ⟦b⟧σ = 0, otherwise max(⟦a⟧σ, ⟦b⟧σ)
+```
+
+- `Level.max` and `Level.imax` are the reference's simplifying constructors (`mk_max`,
+  `mk_imax`). `instantiate` substitutes parameters, keeps unchanged nodes and rebuilds changed
+  ones through these constructors, exactly as the reference does: generated recursor types expose
+  the result.
+- `isNeverZero` and `isAlwaysZero` are the reference's syntactic tests (`is_not_zero`,
+  `normalizes_to_zero`). Both are complete: level operations are monotone in σ, so a level is
+  never zero iff it is non-zero at the zero valuation, which the rules compute.
+
+### 4.4 Level order
+
+`LevelOrder.isGeq(l₁, l₂)` decides ∀σ. ⟦l₁⟧σ ≥ ⟦l₂⟧σ; `isEquivalent` decides both directions.
+
+1. `imax a b` becomes `max a b` when `b` is never zero, and `zero` when `b` is always zero.
+2. If an `imax a b` remains, a parameter `p` occurs in `b` outside every `succ`. Both cases are
+   decided: `p := zero`, and `p := succ p`, where the new `p` stands for σ(p) − 1. Since
+   ∀σ.φ ⇔ ∀σ.φ[p := 0] ∧ ∀σ.φ[p := p + 1], each split preserves the answer. Once no parameter of
+   `b` occurs outside a `succ`, `b` is zero at the zero valuation only if it is always zero, so
+   step 1 resolves the `imax`.
+3. Without `imax`, a level is the maximum of terms `p + k` and constants `k`. `l₁ ≥ l₂` iff every
+   term of `l₂` is dominated by one term of `l₁`: `p + k` by some `p + k′` with `k′ ≥ k` (take σ(p)
+   large and every other parameter zero), a constant `k` by any term of offset at least `k`.
+
+The procedure is complete, and exponential only in the number of distinct parameters it splits,
+which the declaration's universe parameters bound. The reference compares normal forms
+syntactically, which is sound but incomplete; completeness only accepts more valid declarations.
+
+### 4.5 Literals
+
+```scala
+enum Literal {
+  case NatValue(value: Natural)
+  case StringValue(value: String)
+}
+```
+
+A literal knows its type (`Nat` or `String`) and its constructor form: `0` is `Nat.zero`,
+`n + 1` is `Nat.succ n`, and a string is `String.ofList [Char.ofNat c₁, …, Char.ofNat cₙ]` over
+its Unicode code points.
+
+### 4.6 Expressions
+
+```scala
+enum Expr {
+  case BVar(index: Int)
+  case FVar(local: Local)
+  case Sort(level: Level)
+  case Const(name: Name, levels: List[Level])
+  case App(function: Expr, argument: Expr)
+  case Lambda(name: Name, domain: Expr, body: Expr, info: BinderInfo)
+  case Pi(name: Name, domain: Expr, body: Expr, info: BinderInfo)
+  case Let(name: Name, tpe: Expr, value: Expr, body: Expr)
+  case Lit(literal: Literal)
+  case Projection(structureName: Name, fieldIndex: Int, struct: Expr)
+}
+```
+
+**Locally nameless.** Bound variables are de Bruijn indices. Checking goes under a binder by
+instantiating it with a fresh `Local`: a free variable that carries its name, its type and, for a
+`let`, its value. No separate local context exists, and every open term mentions only locals that
+are unique within the declaration being checked. Locals are equal iff their ids are; ids come from
+a `LocalSupply` that belongs to the admission of one declaration. Every admitted constant is
+closed, so locals never outlive their declaration.
+
+**Derived properties.** Each node defines, by structural recursion and computed once per node:
+
+- `looseBVarRange`: one more than the largest loose bound-variable index, zero for a closed term;
+- `hasFreeVariables`, `hasLevelParams`;
+- `structuralHash`, consistent with equality.
+
+**Equality is alpha-equivalence**: structure with binder names and binder information ignored, as
+in Lean's `Expr.eqv`. One comparison decides each pair of nodes once.
+
+**Binding.** `instantiate`, `instantiateReversed`, `abstractOver`, `liftLooseBVars`,
+`lowerLooseBVars`, `instantiateLevelParams` and `rewrite` are one traversal: a rule decides a
+subterm outright or lets the traversal descend into it. A subterm without the variables the
+operation touches (by the derived properties) is its own result; a node reached again at the same
+binder depth reuses its result; a node whose children are unchanged is kept. `Expr.pis` and
+`Expr.lambdas` close a telescope of locals with binders; a `let`-bound local becomes a `let`.
+
+**Type annotations.** `consumeTypeAnnotations` removes `optParam α d`, `autoParam α t`,
+`outParam α` and `semiOutParam α` at the head, repeatedly, as Lean's `Expr.consumeTypeAnnotations`
+does. Recursor generation applies it to binder domains, so the exact set is observable.
+
+### 4.7 Known names
+
+`KnownNames` is the single table of names with fixed meaning: the prelude constants the kernel
+interprets (literal types and operations, `Eq`, the quotient constants, the type annotations,
+`eagerReduce`) and the reference's naming conventions for what it generates (recursors `T.rec`,
+auxiliary types `_nested.I_k`, the elimination universe `u`, the quotient universes `u` and `v`,
+binder names of generated recursors).
+
+## 5. Constants and environments (`scalean.kernel.environment`)
+
+```scala
+final case class ConstantVal(name: Name, levelParams: List[Name], tpe: Expr)
+
+enum ConstantInfo {
+  case Axiom(value: ConstantVal, isUnsafe: Boolean)
+  case Definition(value: ConstantVal, body: Expr, hints: ReducibilityHints, safety: DefinitionSafety, all: List[Name])
+  case Theorem(value: ConstantVal, body: Expr, all: List[Name])
+  case Opaque(value: ConstantVal, body: Expr, isUnsafe: Boolean, all: List[Name])
+  case Quotient(value: ConstantVal, kind: QuotientKind)
+  case Inductive(value: ConstantVal, parameterCount: Int, indexCount: Int, all: List[Name],
+    constructors: List[Name], nestedCount: Int, isRecursive: Boolean, isUnsafe: Boolean, isReflexive: Boolean)
+  case Constructor(value: ConstantVal, inductive: Name, index: Int, parameterCount: Int, fieldCount: Int,
+    isUnsafe: Boolean)
+  case Recursor(value: ConstantVal, all: List[Name], parameterCount: Int, indexCount: Int, motiveCount: Int,
+    minorCount: Int, rules: List[RecursorRule], isK: Boolean, isUnsafe: Boolean)
+}
+
+enum Declaration {
+  case AxiomDeclaration(constant: ConstantInfo.Axiom)
+  case DefinitionDeclaration(constant: ConstantInfo.Definition)
+  case TheoremDeclaration(constant: ConstantInfo.Theorem)
+  case OpaqueDeclaration(constant: ConstantInfo.Opaque)
+  case MutualDefinitionDeclaration(constants: List[ConstantInfo.Definition])
+  case QuotientDeclaration
+  case InductiveDeclaration(levelParams: List[Name], parameterCount: Int, types: List[InductiveType], isUnsafe: Boolean)
+}
+```
+
+These mirror Lean's `ConstantInfo` and `Declaration`. Constants are equal when all their fields
+are, terms compared by alpha-equivalence and level parameters by name: the equality Lean's own
+replay of an environment uses. Reducibility hints order unfolding (`ReducibilityHints.unfoldingOrder`):
+abbreviations first, definitions with opaque hints last, the greater height first among regular
+definitions, both sides for equal hints.
+
+The `Environment` is a persistent map from names to constants, plus whether the quotient package
+is declared. Adding returns a successor; temporary environments (block types declared as axioms
+while constructors are checked, auxiliary types of nested inductives) are successors that are
+simply dropped.
+
+## 6. Kernel operations (`scalean.kernel`, `scalean.kernel.contract`)
+
+```scala
+object Kernel {
+  def add(environment: Environment, declaration: Declaration, config: KernelConfig): Result[Admission, KernelError]
+}
+
+final case class Admission(environment: Environment, constants: Vector[ConstantInfo])
+```
+
+`Admission.constants` lists what the declaration added, in the reference's order: inductive
+types, then each type's constructors and recursor, then auxiliary recursors.
+
+`KernelConfig` holds the options of the kernel, each documented with its default: the bound on the
+size of `Nat` literals (§12).
+
+`KernelError` is an enum of structured failures, refined by nested enums: references (unknown or
+redeclared constants, level parameter misuse, unsafe or partial references), typing (loose bound
+variables, sorts or functions expected, type mismatches, invalid projections, theorems that are
+not propositions), declaration groups (mutual definitions, inductive declarations, the quotient
+prerequisite), and resources (`ResourceLimitExceeded`: a configured bound was reached, which says
+nothing about the declaration's validity).
+
+**Propagation.** Inference, reduction and conversion call each other recursively. A failure
+aborts the whole operation through `KernelScope`, a typed capability wrapping a
+`scala.util.boundary` label for `Result.Err[KernelError]`; the boundary is opened by `Kernel.add`,
+so callers only see `Result`.
+
+## 7. Checking sessions (`scalean.kernel.typing`)
+
+A `TypeChecker` is one session: an environment snapshot, the universe parameters checked terms may
+mention, a safety mode, the configuration, the local supply, the failure scope, and its memo
+tables (§16). A session serves one declaration, or one phase of an inductive declaration, since
+each phase sees a different environment. Its three parts, inference, reduction (§8) and
+conversion (§9), are parts of one object because they call each other.
+
+Inference (`infer_type_core`) runs in a checking mode, which verifies every premise, or an
+inferring mode, which trusts that the term is well typed and only computes its type. Writing `Γ`
+for the locals in scope:
+
+```text
+                                                    c has parameters u⃗, type T and |ℓ⃗| = |u⃗|
+──────────────────────────── Sort                   ─────────────────────────────── Const
+Γ ⊢ Sort ℓ : Sort (succ ℓ)                           Γ ⊢ c.{ℓ⃗} : T[u⃗ := ℓ⃗]
+
+Γ ⊢ A : Sort ℓ₁    Γ, x : A ⊢ B : Sort ℓ₂           Γ ⊢ A : Sort ℓ    Γ, x : A ⊢ b : B
+────────────────────────────────────────── Pi        ──────────────────────────────────── Lambda
+Γ ⊢ (x : A) → B : Sort (imax ℓ₁ ℓ₂)                 Γ ⊢ fun (x : A) => b : (x : A) → B
+
+Γ ⊢ f : (x : A) → B    Γ ⊢ a : A′    Γ ⊢ A ≡ A′
+──────────────────────────────────────────────── App
+Γ ⊢ f a : B[x := a]
+
+Γ ⊢ T : Sort ℓ    Γ ⊢ v : T′    Γ ⊢ T ≡ T′    Γ, x : T := v ⊢ b : B
+──────────────────────────────────────────────────────────────────── Let
+Γ ⊢ let x : T := v; b : let x : T := v; B          (the let is dropped when B does not use x)
+
+───────────────────────── Lit
+Γ ⊢ ℓ : ℓ.typeName
+
+Γ ⊢ e : S p⃗ i⃗ (after whnf)    S has one constructor mk : (p⃗ : P⃗) → (f₀ : F₀) → … → S p⃗ i⃗    j < n
+───────────────────────────────────────────────────────────────────────────────────────────── Proj
+Γ ⊢ e.j : Fⱼ[p⃗, e.0, …, e.(j−1)]
+```
+
+Side conditions, as in the reference:
+
+- Const: in checking mode, every level's parameters are declared; an unsafe constant is used only
+  in unsafe mode, a partial definition never in safe mode.
+- Pi and Lambda: a domain is checked before its local enters scope; a Lambda's type is cheaply
+  β-reduced (`cheap_beta_reduce`).
+- Proj: `S` is an inductive type with one constructor, applied to exactly its parameters and
+  indices. If `S p⃗ i⃗` is a proposition, the projected field and every earlier field that a later
+  field depends on must be propositions: data cannot be taken out of a proof.
+- Lit: a `Nat` literal is within the configured size bound.
+- Terms are closed: a loose bound variable is an error.
+- An argument of the form `eagerReduce _ _` has its type compared in eager mode, in which literal
+  arithmetic and `Bool.true` reflection also apply to terms with free variables.
+
+`isProposition(t)` holds when `t`'s type reduces to `Sort ℓ` with `ℓ` always zero.
+
+## 8. Reduction
+
+`whnfCore` (`whnf_core`) reduces the head without unfolding definitions:
+
+- β: a λ applied to arguments consumes as many arguments as it has leading λs;
+- ζ: a `let` substitutes its value; a `let`-bound local reduces to its value;
+- projections of constructor applications of the projected structure (a string literal is first
+  expanded to its constructor form);
+- ι: recursors (below) and quotients (§11).
+
+In conversion, projections are reduced cheaply: the structure is reduced with `whnfCore`, not
+`whnf`, so that `a.i ≡ b.i` can be decided by `a ≡ b` before either structure is evaluated.
+
+`whnf` repeats `whnfCore`, the `Nat` extension (§12) and the unfolding of a head definition whose
+universe arity matches. Theorems and opaque constants are never unfolded.
+
+Recursor reduction (`inductive_reduce_rec`):
+
+1. The major premise is the argument after the parameters, motives, minor premises and indices;
+   with fewer arguments the application is stuck.
+2. For a K-like recursor, the major premise is replaced by the constructor (applied to the
+   parameters of the major's type) when the constructor application's type equals the major's.
+3. The major premise is reduced to weak head normal form.
+4. A `Nat` literal becomes `Nat.zero` or `Nat.succ` of a literal; a string literal is expanded.
+5. Otherwise, structure η: a major premise that is no constructor application, of a
+   non-recursive structure type that is not a proposition, becomes `mk p⃗ (major.0) … (major.(n−1))`.
+6. The rule of the major's constructor applies: its right-hand side, instantiated with the
+   recursor's universe levels, is applied to the parameters, motives and minor premises, then to
+   the major's fields (its last `fieldCount` arguments), then to the arguments after the major.
+
+## 9. Conversion
+
+`isDefEq(t, s)` follows `is_def_eq_core`:
+
+1. Quick check: alpha-equivalent or previously proven equal; two λs or two Πs compare binder by
+   binder (domains only when they differ), then their bodies under shared fresh locals; two sorts
+   compare their levels for equivalence; two literals compare their values.
+2. `Bool.true` reflection: if `t` has no free variables (or in eager mode) and `s` is
+   `Bool.true`, `t` is equal when its `whnf` is `Bool.true`.
+3. Both sides go through `whnfCore` with cheap projections; if either changed, the quick check is
+   repeated.
+4. Proof irrelevance: if the type of `t` is a proposition, the answer is whether the two types are
+   equal, positive or negative.
+5. Lazy delta reduction, a loop over states of the two sides:
+   - `Nat` offsets: `zero` against `zero`, and `succ`/positive literal against `succ`/positive
+     literal by their predecessors;
+   - on terms without free variables (or in eager mode), the `Nat` extension on either side;
+   - one δ step: if one side unfolds and the other is a projection application that `whnfCore`
+     reduces, the projection is reduced; otherwise the side with the definition unfolds; if both
+     do, `ReducibilityHints.unfoldingOrder` decides, and two applications of the same regular
+     definition first compare their levels and arguments, last to first, unless that comparison
+     already failed. Each step ends with `whnfCore` (cheap projections) and the quick check.
+6. The same constant with equivalent levels, the same local, or two projections of the same field
+   whose structures are equal by lazy delta (projecting as soon as both are constructor
+   applications).
+7. `whnfCore` with full projections; if either side changed, start over.
+8. Congruence of applications; η (a λ against a non-λ whose type is a Π); structure η (a fully
+   applied structure constructor against a term of the same type, field by field); a string
+   literal against a `String.ofList` application; unit-like types (a non-recursive structure whose
+   constructor has no fields, so that equal types suffice). Otherwise the terms are not equal.
+
+## 10. Declarations
+
+Common checks (`check_constant_val`): the name is fresh, the level parameters are distinct, and
+the type is a closed term whose type is a sort.
+
+- Axiom: checked in unsafe mode iff the axiom is unsafe.
+- Definition: a safe or partial one has its value checked against its type in the environment
+  without it; an unsafe one in the environment extended by itself (unsafe definitions may recurse).
+- Theorem: the type is a proposition; the value as for a safe definition.
+- Opaque: the value checked in safe mode, as the reference does.
+- Mutual definitions: unsafe or partial only, with equal safety and level parameters and distinct
+  names; all types first, then all values in the environment extended by the block.
+
+### 10.1 Inductive declarations
+
+Following `add_inductive`, `elim_nested_inductive_fn` and `add_inductive_fn`:
+
+1. **Syntactic checks.** Types and constructor types are closed, mention no `_nested` constant,
+   and use the block's types only applied to exactly the block's parameters (as the bound
+   variables at the parameter positions) and universe parameters.
+2. **Nested elimination.** An occurrence `I D⃗ i⃗` in a constructor type, where `I` is a declared
+   inductive type and its parameters `D⃗` mention a type of the block (and no loose bound
+   variable), is replaced by `_nested.I_k A⃗ i⃗`, `A⃗` being the block's parameters. All types of
+   `I`'s mutual block are added, specialised to `D⃗`, as auxiliary types; equal occurrences share
+   them; this repeats until no nested occurrence remains.
+3. **Types.** Each type is well typed; all have the same parameters and live in the same universe.
+4. **Constructors**, checked where the block's types are axioms: parameters equal the block's;
+   each field's sort is at most the result universe unless the types are propositions; strict
+   positivity (after `whnf`, a block type occurs only as the result of a Π whose domains do not
+   mention block types); the result is a block type applied to the parameters and to indices
+   that do not mention block types.
+5. **Elimination universe.** Only `Prop` if the result universe can be zero and the block is
+   mutual, has several constructors, or has one constructor with a field that is not a
+   proposition and does not occur in the result type's arguments; otherwise the fresh parameter
+   `u` (or `u_1`, `u_2`, … if taken). The recursor is K-like when the block is one proposition with
+   one constructor without fields.
+6. **Recursors.** Motives, minor premises (fields, then induction hypotheses for recursive fields,
+   abstracted over the field's Π telescope), recursor types
+   `(p⃗) → (motives) → (minors) → (i⃗) → (t : T p⃗ i⃗) → motive i⃗ t`, and rules
+   `fun p⃗ motives minors fields => minor fields ihs`, each induction hypothesis being
+   `fun x⃗ => rec p⃗ motives minors j⃗ (field x⃗)`. Binder domains go through
+   `consumeTypeAnnotations`.
+7. **Checks of the result.** Recursor types type check, and every rule preserves types.
+8. **Restoration** (nested blocks): auxiliary types and constructors become nested occurrences
+   again; auxiliary recursors are renamed `T.rec_1`, `T.rec_2`, … after the block's first type;
+   `all` lists the original types; the nested parameters `D⃗` are type checked, since they do not
+   occur in the auxiliary block; the restored constants are checked again.
+
+## 11. Quotients (`scalean.kernel.quotient`)
+
+The quotient declaration requires `Eq` to be an inductive type with one universe parameter and one
+constructor, typed `{α : Sort u} → α → α → Prop` and `{α : Sort u} → (a : α) → Eq a a`. It adds:
+
+```text
+Quot.{u}        : {α : Sort u} → (α → α → Prop) → Sort u
+Quot.mk.{u}     : {α : Sort u} → (r : α → α → Prop) → α → Quot r
+Quot.lift.{u,v} : {α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β) →
+                    (∀ a b, r a b → f a = f b) → Quot r → β
+Quot.ind.{u}    : {α : Sort u} → {r : α → α → Prop} → {β : Quot r → Prop} →
+                    (∀ a, β (Quot.mk r a)) → ∀ q, β q
+```
+
+`Quot.lift f h q x⃗` reduces to `f a x⃗` and `Quot.ind h q x⃗` to `h a x⃗` when `q` reduces to
+`Quot.mk r a`.
+
+## 12. Literal extensions
+
+**Nat.** A `Nat` literal relates to `Nat.zero` and `Nat.succ` through its constructor form (§4.5)
+and through offsets in conversion (§9). `whnf` evaluates `Nat.succ` and the operations
+`add sub mul div mod gcd beq ble land lor xor shiftLeft shiftRight pow` when their arguments
+reduce to literals; `beq` and `ble` yield `Bool.true` or `Bool.false`. Each operation is a case of
+`NatOperation`, which owns its semantics.
+
+**Size bound.** Literals are bounded by `KernelConfig.natLiteralByteLimit`: a literal entering
+inference, and every computed result, must fit. For `pow` and `shiftLeft`, whose results can be
+vastly larger than their arguments, the size of the result follows from the sizes of the
+arguments, and an evaluation whose result would not fit is refused before it starts. Reaching the
+bound is `ResourceLimitExceeded`.
+
+**String.** A string literal has type `String`; its constructor form (§4.5) is used for
+projections, recursor major premises, and conversion against `String.ofList` applications.
+
+**Prelude.** As in the reference kernel, the constants named in `KnownNames` are assumed to be
+Lean's prelude constants; the extensions do not re-verify their definitions.
+
+## 13. Sources (`scalean.source`, `scalean.source.ndjson`)
+
+```scala
+enum SourceDeclaration {
+  case Header(formatVersion: String, producer: Option[String], leanVersion: Option[String])
+  case Constant(constant: ConstantInfo)
+  case InductiveBlock(types: Vector[ConstantInfo.Inductive], constructors: Vector[ConstantInfo.Constructor],
+    recursors: Vector[ConstantInfo.Recursor])
+}
+
+trait DeclarationSource {
+  def fold[S, E](initial: S)(step: (S, SourceDeclaration) => Result[S, E]): Result[S, E | SourceError]
+}
+```
+
+A source yields a header and the exported constants, grouped into declarations, in dependency
+order. It owns syntax and reference resolution: every term it yields is complete, every name and
+level resolved. It neither type checks nor decides which constants are derivable; an
+`InductiveBlock` carries a mutual block as the producing environment held it, derived constants
+included. The fold stops at the first failure, keeping the source's errors and the step's apart.
+The replay and the kernel never see the input format.
+
+**NDJSON.** `NdjsonSource` implements format version 3.1.0 of lean4export. Each line is one JSON
+value:
+
+1. jsoniter-scala decodes the line into `ExportLine`, a record with an optional index (`in`,
+   `il`, `ie`) and one optional field per record kind, using derived codecs: unexpected fields
+   are errors except in the informational metadata and in the payload of `mdata` annotations.
+   Enumerated fields decode into wire enums. `hints` is a string or an object; a codec chooses by
+   the next token between the derived codecs of the two forms.
+2. Validation turns the line into an `ExportRecord`: exactly one payload, carrying the index of
+   the table it defines (if any), with indices and counts in range and numerals well formed.
+3. Resolution looks the record's references up in the tables of the lines before it: immutable
+   maps from index to name, level and expression, extended by entry records and threaded through
+   the fold. Name 0 is the anonymous name and level 0 is `zero`; every other index is defined once
+   and before use, in any order. Expressions refer to the tables' values, so resolved terms share
+   as the export does.
+
+`mdata` annotations and the `nondep` flag of `let` have no meaning for checking and are dropped.
+
+## 14. Replay (`scalean.replay`)
+
+The replay folds a source into its state (environment, quotient status, buffered mutual blocks)
+and returns a summary or a `ReplayError`:
+
+- the header comes first and once, with a supported format version;
+- an axiom, definition, theorem or opaque constant becomes the corresponding declaration; unsafe
+  or partial definitions whose `all` names other constants are buffered until their block is
+  complete and then admitted as one mutual declaration;
+- the first quotient constant admits the quotient declaration, and each quotient constant must
+  equal the canonical constant of its name;
+- an inductive block becomes a declaration built from its types (level parameters, parameter
+  count and safety of the first type) and the constructors each type lists, each exported
+  constructor used exactly once; after admission, every exported constant of the block must equal
+  the admitted constant of the same name, and every admitted constant must be exported;
+- constructors, recursors and inductive types outside a block are rejected, as is a source that
+  ends inside a mutual block.
+
+`ReplayError` keeps causes apart: a kernel error with its declaration, a derived constant that
+differs (with the differing fields), a derived constant that is unexpected or missing, a
+non-canonical quotient constant, or a problem of the declaration stream.
+
+## 15. Command line (`scalean.cli`)
+
+```text
+scalean-kernel [--nat-literal-limit BYTES] [--stack-size BYTES] [--verbose] FILE|-
+```
+
+| Verdict | Exit code |
+|---|---|
+| accepted | 0 |
+| rejected: a kernel or replay error, or an invalid export | 1 |
+| declined: an unsupported format version or a reached resource bound | 2 |
+| error: a violated internal invariant or exhausted memory or stack | 3 |
+
+The verdict is printed on standard output, diagnostics on standard error. Checking recurses as deep
+as the terms are nested, so it runs on a thread whose stack size is an option.
+
+## 16. Memoization
+
+Memoization exists only because terms are DAGs (§2). Each memo table belongs to one computation
+and is dropped with it; its keys capture everything the memoized function reads; the function is
+deterministic, and entries are never changed.
+
+| Memoized | Owner | Why it is valid |
+|---|---|---|
+| derived properties of a node | the node | functions of the node's structure |
+| traversal results per (node, binder depth) | one traversal | a rewrite of a node depends only on the node and the depth |
+| alpha-equivalence per pair of nodes | one comparison | equality of two nodes depends only on the nodes |
+| inferred types, per mode | a session | inference depends on the session's environment and configuration and on the term; locals carry their types |
+| `whnfCore` and `whnf` results | a session | likewise; `let`-bound locals carry their values |
+| proven equalities | a session | an equality, once established, holds in the session's environment |
+| failed argument comparisons in lazy delta | a session | only skips repeating a comparison that failed; the conversion continues as without it |
+
+## 17. Deviations from the reference
+
+| Area | Reference (v4.35) | scalean-kernel | Effect |
+|---|---|---|---|
+| Level order | normal forms compared syntactically | complete decision procedure (§4.4) | accepts more valid declarations |
+| Constructor checking | block types declared as inductive types | block types declared as axioms | rejects only ill-formed blocks |
+| Nested occurrences | nested parameters checked through the auxiliary block | checked explicitly | rejects only ill-formed blocks |
+| Derived constants | constructors and recursors compared | also inductive types and quotient constants | stricter |
+| `pow`, `shiftLeft` on literals | refused when the second argument exceeds 32 bits | refused only when the result exceeds the size bound | accepts more |
+| Resource bounds | an error, that is a rejection | a decline | the verdict does not claim invalidity |
+| `mdata`, `let` non-dependence | kept in terms | dropped when reading | none for checking |
