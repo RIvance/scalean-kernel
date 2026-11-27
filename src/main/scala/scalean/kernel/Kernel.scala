@@ -116,9 +116,10 @@ final private class DeclarationAdmission(environment: Environment, config: Kerne
     if environment.isQuotientDeclared then {
       Admission(environment, Vector.empty)
     } else {
-      Quotient.checkPrerequisite(environment).foreach(error =>
-        scope.fail(KernelError.InvalidQuotientPrerequisite(error))
-      )
+      Quotient.checkPrerequisite(environment) match {
+        case Result.Err(error) => scope.fail(KernelError.InvalidQuotientPrerequisite(error))
+        case Result.Ok(()) => ()
+      }
       val declared = Admissibility.declare(environment, Quotient.constants)
       Admission(declared.withQuotientDeclared, Quotient.constants.toVector)
     }

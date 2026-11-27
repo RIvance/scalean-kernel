@@ -6,8 +6,10 @@ package scalean.kernel.term
  * The first group names constants of Lean's prelude that the kernel interprets: literal types and
  * their operations, `Eq` (the quotient package presupposes it), the quotient constants, the type
  * annotations that recursor generation removes, and `eagerReduce`. The second group records the
- * reference kernel's naming conventions for what it generates; generated constants and their
- * universe parameters are compared by name, so these conventions are observable.
+ * reference kernel's naming conventions for what it generates: generated constants and their
+ * universe parameters are compared by name, so their names are observable. The binder names of
+ * generated terms are not, since equality ignores binder names; they follow the reference so that
+ * generated terms read as Lean's do.
  */
 object KnownNames {
   val nat: Name = Name.of("Nat")
@@ -67,4 +69,18 @@ object KnownNames {
   val motive: Name = Name.of("motive")
   val majorPremise: Name = Name.of("t")
   val inductionHypothesisSuffix: String = "_ih"
+
+  /**
+   * Binder names of the quotient signatures: the carrier `α` and its relation `r`, the result `β`
+   * and the function `f` of a lift, the proof `h` it takes, elements `a` and `b`, and a quotient
+   * value `q`.
+   */
+  val quotientCarrier: Name = Name.of("α")
+  val quotientRelation: Name = Name.of("r")
+  val quotientResult: Name = Name.of("β")
+  val quotientFunction: Name = Name.of("f")
+  val quotientProof: Name = Name.of("h")
+  val quotientElement: Name = Name.of("a")
+  val quotientOtherElement: Name = Name.of("b")
+  val quotientValue: Name = Name.of("q")
 }
