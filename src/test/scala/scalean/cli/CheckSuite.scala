@@ -84,5 +84,16 @@ final class CheckSuite extends FunSuite {
     assertEquals(CommandLine.parse(Seq.empty), None)
     assertEquals(CommandLine.parse(Seq("--nat-literal-limit", "0", "in.ndjson")), None)
     assertEquals(CommandLine.parse(Seq("--stack-size", "-1", "in.ndjson")), None)
+    assertEquals(CommandLine.parse(Seq("--jobs", "3", "-")).map(_.jobs), Some(3))
+    assertEquals(CommandLine.parse(Seq("-")).map(_.jobs), Some(CommandLine.defaultJobs))
+    assertEquals(CommandLine.parse(Seq("--jobs", "0", "-")), None)
+  }
+
+  test("the verdict does not depend on how many declarations are checked at once") {
+    val unknown = List("""{"in":3,"str":{"pre":0,"str":"Missing"}}""", """{"ie":3,"const":{"name":3,"us":[]}}""")
+    val exports = List(header +: tables :+ axiomA(0), (header +: tables) ++ unknown :+ axiomA(3))
+    exports.foreach { lines =>
+      assertEquals(verdict(lines, "--jobs", "1"), verdict(lines, "--jobs", "4"))
+    }
   }
 }

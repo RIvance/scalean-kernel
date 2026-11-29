@@ -2,7 +2,7 @@ package scalean.cli
 
 import java.util.concurrent.{ExecutionException, FutureTask}
 
-import scalean.replay.{Replay, ReplayError}
+import scalean.replay.{Parallelism, Replay, ReplayError}
 import scalean.source.SourceError
 import scalean.source.ndjson.NdjsonSource
 import scalean.util.Result
@@ -39,7 +39,10 @@ object Main {
   }
 }
 
-/** One check of an export, on a thread with the configured stack size. */
+/**
+ * One check of an export. Reading the export and coordinating its replay run on a thread with the
+ * configured stack size, as does each of the replay's checking threads.
+ */
 final class Check(options: Options) {
   def run(): Verdict = {
     val task = new FutureTask[Verdict](() => replay())
@@ -56,7 +59,7 @@ final class Check(options: Options) {
 
   private def replay(): Verdict = {
     val source = options.input.fold(NdjsonSource.fromStream(System.in))(NdjsonSource.fromPath)
-    Replay(options.config).run(source) match {
+    Replay(options.config, Parallelism(options.jobs, options.stackSize)).run(source) match {
       case Result.Ok(summary) => {
         if options.verbose then Console.err.println(Diagnostics.describe(summary))
         Verdict.Accepted

@@ -10,6 +10,7 @@ import scalean.kernel.environment.{
   ConstantInfo, ConstantVal, Declaration, DefinitionSafety, Environment, ReducibilityHints
 }
 import scalean.kernel.quotient.Quotient
+import scalean.kernel.term.Expr
 import scalean.source.{DeclarationSource, Provenance, SourceDeclaration, SourceError}
 import scalean.util.Result
 
@@ -25,8 +26,33 @@ final class ReplaySuite extends FunSuite {
     }
   }
 
+  /** A source that fails after yielding its declarations. */
+  final private class FailingSource(
+    declarations: Vector[SourceDeclaration],
+    error: SourceError
+  ) extends DeclarationSource {
+    def fold[S, E](initial: S)(
+      step: (S, SourceDeclaration) => Result[S, E]
+    ): Result[(Provenance, S), E | SourceError] = {
+      Result.foldLeft(declarations, initial)(step).flatMap(_ => Result.Err(error))
+    }
+  }
+
+  /** One job, and several: the result of a replay does not depend on how many checks run at once. */
+  private val parallelisms = List(1, 4).map(jobs => Parallelism(jobs, 1L << 26))
+
+  private def replayed(source: DeclarationSource): Result[ReplaySummary, ReplayError | SourceError] = {
+    val results = parallelisms.map(parallelism => Replay(KernelConfig.default, parallelism).run(source))
+    results.foreach(result => assertEquals(result, results.head, clue(parallelisms)))
+    results.head
+  }
+
   private def replay(declarations: SourceDeclaration*): Result[ReplaySummary, ReplayError | SourceError] = {
-    Replay(KernelConfig.default).run(MemorySource(declarations.toVector))
+    replayed(MemorySource(declarations.toVector))
+  }
+
+  private def axiomOf(dotted: String, tpe: Expr): SourceDeclaration = {
+    SourceDeclaration.Constant(ConstantInfo.Axiom(ConstantVal(name(dotted), Nil, tpe), false))
   }
 
   /** The exported form of an inductive declaration: the constants the kernel derives from it. */
@@ -143,6 +169,53 @@ final class ReplaySuite extends FunSuite {
     assertEquals(
       replay(natBlock.copy(constructors = natBlock.constructors :+ extra)),
       Result.Err(ReplayError.NotDerived(name("Nat.extra")))
+    )
+  }
+
+  test("the failure reported is the first in order, whatever checks run at once") {
+    val valid = (0 until 24).map(index => axiomOf(s"a$index", nat))
+    val first = axiomOf("first", const("Missing"))
+    val second = axiomOf("second", const("Absent"))
+    assertEquals(
+      replay((natBlock +: valid) ++ (first +: valid.map(rename)) ++ (second +: Nil)*),
+      Result.Err(ReplayError.Rejected(name("first"), KernelError.UnknownConstant(name("Missing"))))
+    )
+  }
+
+  private def rename(declaration: SourceDeclaration): SourceDeclaration = declaration match {
+    case SourceDeclaration.Constant(axiom: ConstantInfo.Axiom) => {
+      SourceDeclaration.Constant(axiom.copy(value = axiom.value.copy(name = axiom.name.str("again"))))
+    }
+    case other => other
+  }
+
+  test("a name declared again is the later declaration's error; the declarations between see the first") {
+    val user = SourceDeclaration.Constant(ConstantInfo.Definition(
+      ConstantVal(name("user"), Nil, nat),
+      const("n"),
+      ReducibilityHints.Regular(1),
+      DefinitionSafety.Safe,
+      List(name("user"))
+    ))
+    assertEquals(
+      replay(natBlock, axiomOf("n", nat), user, axiomOf("n", nat)),
+      Result.Err(ReplayError.Rejected(name("n"), KernelError.AlreadyDeclared(name("n"))))
+    )
+  }
+
+  test("a declaration does not see the declarations after it") {
+    assertEquals(
+      replay(natBlock, axiomOf("early", const("late")), axiomOf("late", type0)),
+      Result.Err(ReplayError.Rejected(name("early"), KernelError.UnknownConstant(name("late"))))
+    )
+  }
+
+  test("a source that fails is reported after the declarations before the failure") {
+    val error = SourceError.Unreadable("cut off")
+    assertEquals(replayed(FailingSource(Vector(natBlock, axiomOf("n", nat)), error)), Result.Err(error))
+    assertEquals(
+      replayed(FailingSource(Vector(natBlock, axiomOf("bad", const("Missing"))), error)),
+      Result.Err(ReplayError.Rejected(name("bad"), KernelError.UnknownConstant(name("Missing"))))
     )
   }
 }

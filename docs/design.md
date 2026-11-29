@@ -72,7 +72,7 @@ configuration.
 | `scalean.kernel` | `Kernel`: admission of declarations | `kernel.inductive`, `kernel.typing`, `kernel.quotient` |
 | `scalean.source` | The input contract: `DeclarationSource`, `SourceDeclaration`, `Provenance`, `SourceError`, `InputProblem` | `kernel.environment` |
 | `scalean.source.ndjson` | lean4export NDJSON exports as a declaration source | `source`, jsoniter-scala |
-| `scalean.replay` | Admits a source's declarations and verifies the derived ones | `kernel`, `source` |
+| `scalean.replay` | Admits a source's declarations, several at once, and verifies the derived ones | `kernel`, `source` |
 | `scalean.cli` | Command line, verdicts, exit codes, diagnostics | `replay`, `source.ndjson`, scopt |
 
 ### 3.2 Data flow
@@ -80,8 +80,10 @@ configuration.
 ```text
 NDJSON line ─jsoniter-scala─▶ ExportLine ─validate─▶ ExportRecord ─resolve─▶ SourceDeclaration
                                                                                      │
-Environment₀ ─Kernel.add─▶ Environment₁ ─Kernel.add─▶ …   (replay)  ◀────────────────┘
-                                                      └─▶ verdict ─▶ exit code
+          ReplayNode (position, task, dependencies) ◀─read─ ReplayReader ◀───────────┘
+                │
+     Schedule ──┴─▶ workers: Kernel.add(environment before the node, declaration)
+                                          └─▶ outcomes ─▶ conclusion ─▶ verdict ─▶ exit code
 ```
 
 ### 3.3 Trusted base
@@ -167,7 +169,8 @@ enum Literal {
 
 A literal knows its type (`Nat` or `String`) and its constructor form: `0` is `Nat.zero`,
 `n + 1` is `Nat.succ n`, and a string is `String.ofList [Char.ofNat c₁, …, Char.ofNat cₙ]` over
-its Unicode code points.
+its Unicode code points. The constants it stands for are its type and those of its constructor
+forms.
 
 ### 4.6 Expressions
 
@@ -266,10 +269,16 @@ constants and axioms never unfold. Reducibility hints order unfolding
 (`ReducibilityHints.unfoldingOrder`): abbreviations first, opaque hints (theorems among them)
 last, the greater height first among regular definitions, both sides for equal hints.
 
-The `Environment` is a persistent map from names to constants, plus whether the quotient package
-is declared. Adding returns a successor; temporary environments (block types declared as axioms
-while constructors are checked, auxiliary types of nested inductives) are successors that are
-simply dropped.
+An `EnvironmentHistory` holds the constants of a sequence of declarations in one persistent map,
+each with the position of the declaration that introduced it. `before(position)` is an
+`Environment`: the constants of the declarations before `position`, without a copy. A constant
+whose name the history already holds does not replace the earlier one: declaring a name again is
+the later declaration's error, and the declarations in between still see the first constant.
+
+An `Environment` is such a prefix of a history plus the constants added to it since. Adding
+returns a successor; temporary environments (block types declared as axioms while constructors
+are checked, auxiliary types of nested inductives) are successors that are simply dropped. The
+quotient package is declared when `Quot` is the quotient constant.
 
 ## 6. Kernel operations (`scalean.kernel`, `scalean.kernel.contract`)
 
@@ -570,21 +579,70 @@ value:
 
 ## 14. Replay (`scalean.replay`)
 
-The replay folds a source into its state (environment, quotient status, buffered mutual blocks)
-and returns a summary or a `ReplayError`:
+A replay admits a source's declarations and returns a summary or the first failure. It checks
+several declarations at once; its result is that of admitting them one by one in source order.
+
+### 14.1 Nodes
+
+`ReplayReader` folds the source into *nodes*, one per admission, numbered by their *position* in
+the order a sequential replay makes the admissions:
 
 - an axiom, safe definition, theorem or opaque constant becomes the corresponding declaration;
   unsafe and partial definitions, which may refer to each other, are buffered until every
-  definition their `all` lists has been read, and are then admitted as one mutual declaration in
-  that order;
-- the first quotient constant admits the quotient declaration, and each quotient constant must
+  definition their `all` lists has been read, and then become one mutual declaration in that
+  order;
+- the first quotient constant declares the quotient package, and each quotient constant must
   equal the canonical constant of its name;
 - an inductive block becomes a declaration built from its types (level parameters, parameter
   count and safety of the first type) and the constructors each type lists, each exported
   constructor used exactly once; after admission, every exported constant of the block must equal
   the admitted constant of the same name, and every admitted constant must be exported;
 - constructors, recursors and inductive types outside a block are rejected, as is a source that
-  ends inside a mutual block.
+  ends inside a mutual block: a problem of the declaration stream is a node that fails where the
+  problem is found.
+
+The reader appends each node's exported constants to an `EnvironmentHistory` (§5); the node at
+position `p` is checked in `before(p)`. Its *dependencies* are the positions of the nodes that
+declare the constants its terms mention (`Expr.references`: constants, projected structures, and
+the constants that literals stand for, §4.5), and for the quotient declaration those of `Eq`.
+Dependencies precede their node, so the nodes form a DAG in source order, each mutual block being
+one node.
+
+### 14.2 Schedule
+
+`Schedule` is an immutable state that three events advance: a node read, the outcome of a check,
+and the end of the source. Each event yields the next state and the nodes to start.
+
+- `DependencyGraph` counts each node's unverified dependencies (Kahn's algorithm, fed in position
+  order). A node is ready when its count is zero; ready nodes start lowest position first while
+  fewer than `jobs` run.
+- A failure is known as soon as some node fails. Nothing after the lowest known failure starts,
+  and reading stops.
+- The conclusion is that failure once every node before it is verified, or acceptance once the
+  source has ended and every node is verified.
+
+Each event costs time proportional to the dependencies it adds or resolves, so a replay is linear
+in its nodes and dependencies.
+
+### 14.3 Determinism
+
+A check is a deterministic function of its node and the environment before it. When every node
+before position F is valid, the exported constants before each of them are the admitted ones, so
+each such node sees the environment of a sequential replay and reaches the same outcome. A replay
+therefore reports the same first failure, or the same summary, for any number of jobs and any
+order in which checks finish. Reached resource bounds (declines) are such outcomes too, and so is
+an exhausted stack, which is per thread.
+
+Memory is the exception: every running check shares it. A check that exhausts it while others
+run is not concluded; from then on nodes run one at a time, and it runs again alone.
+
+### 14.4 Threads
+
+The calling thread reads the source, advances the schedule and starts checks; `jobs` worker
+threads, each with the configured stack size, run them. A check receives only immutable values,
+its task and the environment before it, and returns its outcome through one queue: the only state
+the threads share. Checks still running at the conclusion are waited for before the replay
+returns. Reading overlaps checking, and the source's tables are dropped when its fold ends.
 
 `ReplayError` keeps causes apart: a kernel error with its declaration, a derived constant that
 differs (with the differing fields), a derived constant that is unexpected or missing, a
@@ -593,7 +651,7 @@ non-canonical quotient constant, or a problem of the declaration stream.
 ## 15. Command line (`scalean.cli`)
 
 ```text
-scalean-kernel [--nat-literal-limit BYTES] [--stack-size BYTES] [--verbose] FILE|-
+scalean-kernel [--nat-literal-limit BYTES] [--stack-size BYTES] [--jobs N] [--verbose] FILE|-
 ```
 
 | Verdict | Exit code |
@@ -606,7 +664,9 @@ scalean-kernel [--nat-literal-limit BYTES] [--stack-size BYTES] [--verbose] FILE
 An invalid command line exits with 64, distinct from every verdict.
 
 The verdict is printed on standard output, diagnostics on standard error. Checking recurses as deep
-as the terms are nested, so it runs on a thread whose stack size is an option.
+as the terms are nested, so each checking thread, and the thread reading the export, has the stack
+size the options give. `--jobs` sets how many declarations are checked at once, by default the
+number of processors; the verdict does not depend on it (§14.3).
 
 ## 16. Memoization
 
@@ -624,6 +684,8 @@ deterministic, and entries are never changed.
 | values of definitions and theorems, and recursor rules, instantiated at given levels | a session | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
 | proven equalities | a session | an equality, once established, holds in the session's environment |
 | failed argument comparisons in lazy delta | a session | only skips repeating a comparison that failed; the conversion continues as without it |
+
+Every table belongs to one thread; the threads of a replay share only immutable values (§14.4).
 
 Eager reduction (§7) is not part of any key: it only lets conversion find more equalities, all of
 them valid, so a result found in either mode is correct in both.

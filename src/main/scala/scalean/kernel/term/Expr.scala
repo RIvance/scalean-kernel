@@ -216,6 +216,12 @@ object Expr {
 
   def applications(function: Expr, arguments: Iterable[Expr]): Expr = arguments.foldLeft(function)(App(_, _))
 
+  /**
+   * The constants `terms` mention: the constants they refer to, the structures they project and
+   * the constants their literals stand for. Each shared node is visited once, without recursion.
+   */
+  def references(terms: Iterable[Expr]): Set[Name] = Binding.references(terms)
+
   /** `(x₁ : A₁) → … → body` over the locals; `let`-bound locals become `let`s. */
   def pis(locals: Seq[Local], body: Expr): Expr = bind(locals, body, BinderKind.Pi, dropUnusedLets = false)
 

@@ -120,8 +120,7 @@ final private class DeclarationAdmission(environment: Environment, config: Kerne
         case Result.Err(error) => scope.fail(KernelError.InvalidQuotientPrerequisite(error))
         case Result.Ok(()) => ()
       }
-      val declared = Admissibility.declare(environment, Quotient.constants)
-      Admission(declared.withQuotientDeclared, Quotient.constants.toVector)
+      Admission(Admissibility.declare(environment, Quotient.constants), Quotient.constants.toVector)
     }
   }
 

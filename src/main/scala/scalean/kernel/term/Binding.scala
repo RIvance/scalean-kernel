@@ -1,5 +1,7 @@
 package scalean.kernel.term
 
+import scala.annotation.tailrec
+
 import scalean.util.{Memo, MemoSet}
 
 /** Substitution, abstraction and the traversals they are built from. */
@@ -65,6 +67,24 @@ private[term] object Binding {
     }
 
     visit(term, 0)
+  }
+
+  /** The names `terms` mention (`Expr.references`); each node once, with an explicit stack of pending nodes. */
+  def references(terms: Iterable[Expr]): Set[Name] = {
+    @tailrec
+    def visit(pending: List[Expr], visited: Set[Identity], found: Set[Name]): Set[Name] = pending match {
+      case Nil => found
+      case node :: rest if visited.contains(Identity(node)) => visit(rest, visited, found)
+      case node :: rest => visit(node.children ++ rest, visited + Identity(node), found ++ mentioned(node))
+    }
+    visit(terms.toList, Set.empty, Set.empty)
+  }
+
+  private def mentioned(node: Expr): List[Name] = node match {
+    case Expr.Const(name, _) => List(name)
+    case Expr.Projection(structureName, _, _) => List(structureName)
+    case Expr.Lit(literal) => literal.constants
+    case _ => Nil
   }
 
   /**

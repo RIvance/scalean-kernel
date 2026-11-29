@@ -134,6 +134,9 @@ object Quotient {
   /** `domain → codomain`, for a codomain that does not depend on the argument. */
   private def arrow(domain: Expr, codomain: Expr): Expr = Expr.Pi(Name.Anonymous, domain, codomain, BinderInfo.Default)
 
+  /** The constants the quotient declaration presupposes: `Eq`, with its constructor. */
+  val prerequisites: List[Name] = List(KnownNames.eq)
+
   /**
    * `Eq` must be an inductive type `Eq.{u} : {α : Sort u} → α → α → Prop` whose one constructor is
    * `Eq.refl.{u} : {α : Sort u} → (a : α) → Eq a a`.

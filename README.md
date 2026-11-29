@@ -41,13 +41,14 @@ nix develop --command gradle nativeCompile
 ## Usage
 
 ```sh
-sbt "run [--nat-literal-limit BYTES] [--stack-size BYTES] [--verbose] FILE|-"
+sbt "run [--nat-literal-limit BYTES] [--stack-size BYTES] [--jobs N] [--verbose] FILE|-"
 ```
 
 The checker reads an NDJSON export from `FILE` (or standard input for `-`), prints its verdict
 (`accepted`, `rejected`, `declined` or `error`) and exits with 0, 1, 2 or 3 respectively, or 64
-for an invalid command line; diagnostics go to standard error. sbt forwards standard input to the
-checker when it runs in the foreground:
+for an invalid command line; diagnostics go to standard error. `--jobs N` checks up to `N`
+declarations at once, by default as many as there are processors; the verdict does not depend on
+it. sbt forwards standard input to the checker when it runs in the foreground:
 
 ```sh
 sbt --server "run -" < export.ndjson
@@ -57,5 +58,5 @@ The native executable takes the same arguments, reads the same input and gives t
 and exit codes:
 
 ```sh
-build/native/nativeCompile/scalean [--nat-literal-limit BYTES] [--stack-size BYTES] [--verbose] FILE|-
+build/native/nativeCompile/scalean [--nat-literal-limit BYTES] [--stack-size BYTES] [--jobs N] [--verbose] FILE|-
 ```

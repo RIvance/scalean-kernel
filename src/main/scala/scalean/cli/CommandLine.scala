@@ -11,10 +11,11 @@ import scalean.kernel.contract.KernelConfig
  *
  * @param input the export to check; `None` reads standard input
  * @param config the kernel's options
- * @param stackSize the stack size of the checking thread, in bytes
+ * @param stackSize the stack size of each checking thread, in bytes
+ * @param jobs how many declarations are checked at once
  * @param verbose whether to report what was checked on standard error
  */
-final case class Options(input: Option[Path], config: KernelConfig, stackSize: Long, verbose: Boolean)
+final case class Options(input: Option[Path], config: KernelConfig, stackSize: Long, jobs: Int, verbose: Boolean)
 
 object CommandLine {
   val command: String = "scalean-kernel"
@@ -28,10 +29,13 @@ object CommandLine {
    */
   val defaultStackSize: Long = 1L << 30
 
+  /** By default, as many declarations are checked at once as the machine has processors. */
+  def defaultJobs: Int = Runtime.getRuntime.availableProcessors
+
   /** The exit code of an invalid command line, distinct from every verdict. */
   val usageExitCode: Int = 64
 
-  private val defaults: Options = Options(None, KernelConfig.default, defaultStackSize, verbose = false)
+  private def defaults: Options = Options(None, KernelConfig.default, defaultStackSize, defaultJobs, verbose = false)
 
   /** A `Nat` literal bound in bytes, as a kernel configuration. */
   private given Read[KernelConfig] = Read.reads { bytes =>
@@ -54,9 +58,14 @@ object CommandLine {
         .action((config, options) => options.copy(config = config)),
       opt[Long]("stack-size")
         .valueName("BYTES")
-        .text(s"the stack size of the checking thread (default $defaultStackSize)")
+        .text(s"the stack size of each checking thread (default $defaultStackSize)")
         .validate(bytes => if bytes > 0 then success else failure("the stack size must be positive"))
         .action((bytes, options) => options.copy(stackSize = bytes)),
+      opt[Int]("jobs")
+        .valueName("N")
+        .text(s"how many declarations are checked at once (default: the number of processors, $defaultJobs)")
+        .validate(jobs => if jobs > 0 then success else failure("the number of jobs must be positive"))
+        .action((jobs, options) => options.copy(jobs = jobs)),
       opt[Unit]("verbose")
         .text("report what was checked on standard error")
         .action((_, options) => options.copy(verbose = true)),

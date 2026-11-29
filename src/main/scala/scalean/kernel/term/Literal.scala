@@ -11,6 +11,21 @@ enum Literal {
     case StringValue(_) => KnownNames.string
   }
 
+  /** The constants the literal stands for: its type and the constants of its constructor forms. */
+  def constants: List[Name] = this match {
+    case NatValue(_) => List(KnownNames.nat, KnownNames.natZero, KnownNames.natSucc)
+    case StringValue(_) => {
+      List(
+        KnownNames.string,
+        KnownNames.stringOfList,
+        KnownNames.char,
+        KnownNames.charOfNat,
+        KnownNames.listNil,
+        KnownNames.listCons
+      )
+    }
+  }
+
   /**
    * The literal as constructor applications: `0` is `Nat.zero`, `n + 1` is `Nat.succ n`, and a
    * string is `String.ofList [Char.ofNat c₁, …, Char.ofNat cₙ]` over its Unicode code points.
