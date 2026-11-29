@@ -1,0 +1,377 @@
+package scalean.kernel.semantic
+
+import scala.annotation.tailrec
+
+import scalean.kernel.contract.{KernelConfig, KernelError, KernelScope, ResourceLimit}
+import scalean.kernel.environment.{ConstantInfo, Environment}
+import scalean.kernel.quotient.{Quotient, QuotientElimination}
+import scalean.kernel.term.{Expr, KnownNames, Level, LevelSubstitution, Literal, Local, LocalId, Name, Natural}
+import scalean.util.{IdentityKey, Memo, Result}
+
+/**
+ * The typing judgements evaluation relies on, which the checking session it belongs to provides.
+ * K-like reduction compares the type of a major premise with that of a constructor application, and
+ * structure η reads the structure off the type of a major premise.
+ */
+trait Judgements {
+
+  /** The type of a well-typed value; a thunk's type is found without forcing it. */
+  def typeOf(value: Thunk): Value
+
+  /** Definitional equality of two well-typed values. */
+  def isDefEq(left: Value, right: Value): Boolean
+}
+
+/**
+ * Evaluation of terms into values, and weak head normalization of values, for one checking session:
+ * an environment, the configuration, and the session's typing judgements.
+ *
+ * Evaluation is `whnf_core` with cheap projections: β by environment extension, ζ, ι on recursors
+ * and quotients (with `whnf` of the major premise), and projections of constructor applications.
+ * Arguments are evaluated when they are needed, at most once. `whnf` adds the projections of
+ * structures that reduce only with δ, the `Nat` extension, and δ: a constant application keeps its
+ * rigid form, and its unfolding is computed only when asked for.
+ *
+ * Evaluation assumes well-typed input, as the reference's reductions do: every term it evaluates
+ * has been checked, or derives from checked terms by reduction.
+ */
+abstract class Evaluator(environment: Environment, config: KernelConfig)(using scope: KernelScope) extends Judgements {
+
+  /** What evaluating a term reads besides the term itself. */
+  private enum Reads {
+
+    /** A closed term reads only the instantiation of universe parameters. */
+    case Levels(levels: LevelSubstitution)
+
+    /** An open term reads the entries of its environment. */
+    case Entries(env: IdentityKey[Env])
+  }
+
+  /**
+   * The thunk of each compound term evaluated, by term and what its evaluation reads. Evaluation is
+   * deterministic in these and environments never change their entries, so every occurrence of a
+   * shared node in one environment shares one thunk, and is evaluated at most once.
+   */
+  private val delayed = Memo[(Expr, Reads), Thunk]()
+
+  /** One variable, and one thunk standing for it, per local; locals are unique within a declaration. */
+  private val variables = Memo[LocalId, Variable]()
+  private val references = Memo[LocalId, Thunk]()
+
+  /**
+   * The values of constants and of recursor rules at given levels, by constant and levels (and
+   * constructor). An instance depends only on these and on the session's environment.
+   */
+  private val instances = Memo[(Name, List[Level]), Value]()
+  private val ruleInstances = Memo[(Name, List[Level], Name), Value]()
+
+  /**
+   * Weak head normal forms and δ-unfoldings, by value. Both are deterministic functions of the
+   * value, which is immutable, so a value's unfolding is computed at most once.
+   */
+  private val normalForms = Memo[IdentityKey[Value], Value]()
+  private val unfoldings = Memo[IdentityKey[Value], Option[Value]]()
+
+  // Evaluation
+
+  /** The value of `term`, whose bound variables `env` binds. */
+  def evaluate(term: Expr, env: Env): Value = term match {
+    case Expr.BVar(index) => env.entry(index).value.force
+    case Expr.FVar(local) => reference(local).force
+    case Expr.Sort(level) => Value.Sort(level.instantiate(env.levels))
+    case Expr.Const(name, levels) => {
+      Value.Applied(Head.Constant(name, levels.map(_.instantiate(env.levels))), Vector.empty)
+    }
+    case Expr.Lit(literal) => Value.Lit(literal)
+    case _ => delay(term, env).force
+  }
+
+  /** `term` in `env`, evaluated when forced. */
+  def delay(term: Expr, env: Env): Thunk = term match {
+    case Expr.BVar(index) => env.entry(index).value
+    case Expr.FVar(local) => reference(local)
+    case Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => Thunk.ready(evaluate(term, env))
+    case _ => {
+      val reads = if term.hasLooseBVars then Reads.Entries(IdentityKey(env)) else Reads.Levels(env.levels)
+      delayed((term, reads))(Thunk.delayed(term, env)(compute(term, env)))
+    }
+  }
+
+  /** The variable of a local of the checking context. */
+  def variableOf(local: Local): Variable = variables(local.id) {
+    Variable(local, delay(local.tpe, Env.empty), local.value.map(delay(_, Env.empty)))
+  }
+
+  /** The thunk a local stands for: a variable, or, for a `let`-bound local, its ζ-reducible definition. */
+  private def reference(local: Local): Thunk = references(local.id) {
+    val variable = variableOf(local)
+    variable.definition match {
+      case Some(definition) => Thunk.defined(variable, definition)
+      case None => Thunk.ready(Value.Applied(Head.Free(variable), Vector.empty))
+    }
+  }
+
+  private def compute(term: Expr, env: Env): Value = term match {
+    case Expr.App(_, _) => {
+      term.arguments.foldLeft(evaluate(term.head, env))((function, argument) => apply(function, delay(argument, env)))
+    }
+    case Expr.Lambda(name, domain, body, info) => Value.Lambda(name, delay(domain, env), Closure.Body(env, body), info)
+    case Expr.Pi(name, domain, body, info) => Value.Pi(name, delay(domain, env), Closure.Body(env, body), info)
+    case Expr.Let(_, _, value, body) => evaluate(body, env :+ Entry.Untyped(delay(value, env)))
+    case Expr.Projection(structure, field, struct) => project(delay(struct, env), structure, field)
+    case Expr.BVar(_) | Expr.FVar(_) | Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => evaluate(term, env)
+  }
+
+  /** The body of `closure` with its binder instantiated by `argument`. */
+  def instance(closure: Closure, argument: Thunk): Value = closure match {
+    case Closure.Body(env, term) => evaluate(term, env :+ Entry.Untyped(argument))
+  }
+
+  /*
+   * (fun x => b) a ⇝ b[x := a]                 β
+   * rec p⃗ m⃗ c⃗ i⃗ (k q⃗ f⃗) ⇝ rhs p⃗ m⃗ c⃗ f⃗        ι, once the major premise is supplied
+   */
+  def apply(function: Value, argument: Thunk): Value = function match {
+    case Value.Lambda(_, _, body, _) => instance(body, argument)
+    case Value.Applied(head, arguments) => reduceElimination(head, arguments :+ argument)
+    case Value.Sort(_) | Value.Pi(_, _, _, _) | Value.Lit(_) => {
+      throw IllegalStateException(s"$function is applied to an argument")
+    }
+  }
+
+  /*
+   * (mk p⃗ f₀ … fₙ₋₁).j ⇝ fⱼ    where mk is a constructor of the projected structure
+   */
+  /** The projection of a structure, reduced when the structure is a constructor application without δ. */
+  def project(struct: Thunk, structure: Name, field: Int): Value = {
+    projectConstructor(struct.force, structure, field) match {
+      case Some(value) => value.force
+      case None => Value.Applied(Head.Projection(structure, field, struct), Vector.empty)
+    }
+  }
+
+  /** The field of a constructor application of `structure`; a string literal counts as its constructor form. */
+  private def projectConstructor(struct: Value, structure: Name, field: Int): Option[Thunk] = {
+    val constructed = struct match {
+      case Value.Lit(literal: Literal.StringValue) => whnf(evaluate(literal.constructorForm, Env.empty))
+      case _ => struct
+    }
+    constructed match {
+      case Value.Applied(Head.Constant(name, _), arguments) => {
+        environment.constructor(name).filter(_.inductive == structure).flatMap { constructor =>
+          arguments.lift(constructor.parameterCount + field)
+        }
+      }
+      case _ => None
+    }
+  }
+
+  // ι: recursors and quotients
+
+  /**
+   * An application, reduced if its head is an eliminator whose major premise has just been supplied.
+   * Reduction depends only on the major premise, so an application that does not reduce then never
+   * does: later arguments are only appended.
+   */
+  private def reduceElimination(head: Head, arguments: Vector[Thunk]): Value = {
+    val reduced = head match {
+      case Head.Constant(name, levels) => eliminated(name, levels, arguments)
+      case Head.Free(_) | Head.Projection(_, _, _) => None
+    }
+    reduced.getOrElse(Value.Applied(head, arguments))
+  }
+
+  /** The reduct of an application of the constant `name`, if it is an eliminator given its major premise last. */
+  private def eliminated(name: Name, levels: List[Level], arguments: Vector[Thunk]): Option[Value] = {
+    environment.recursor(name) match {
+      case Some(recursor) if recursor.levelParams.length == levels.length => {
+        if arguments.size == recursor.majorIndex + 1 then reduceRecursor(recursor, levels, arguments) else None
+      }
+      case _ => {
+        Quotient.eliminationOf(name).filter(_ => environment.isQuotientDeclared).flatMap { elimination =>
+          if arguments.size == elimination.valuePosition + 1 then reduceQuotient(elimination, arguments) else None
+        }
+      }
+    }
+  }
+
+  private def reduceRecursor(
+    recursor: ConstantInfo.Recursor,
+    levels: List[Level],
+    arguments: Vector[Thunk]
+  ): Option[Value] = {
+    constructorForm(recursor, arguments(recursor.majorIndex)) match {
+      case Value.Applied(Head.Constant(constructor, _), fields) => {
+        recursor.ruleFor(constructor).filter(_.fieldCount <= fields.size).map { rule =>
+          val rhs = ruleInstances((recursor.name, levels, constructor)) {
+            evaluate(rule.rhs, Env.at(LevelSubstitution.of(recursor.levelParams, levels)))
+          }
+          val prefix = recursor.parameterCount + recursor.motiveCount + recursor.minorCount
+          (arguments.take(prefix) ++ fields.takeRight(rule.fieldCount)).foldLeft(rhs)(apply)
+        }
+      }
+      case _ => None
+    }
+  }
+
+  /** The major premise as a constructor application, as far as K, reduction, literals and η make it one. */
+  private def constructorForm(recursor: ConstantInfo.Recursor, major: Thunk): Value = {
+    val candidate = if recursor.isK then constructorForK(recursor, major) else major
+    whnf(candidate.force) match {
+      case Value.Lit(literal: Literal.NatValue) => evaluate(literal.constructorForm, Env.empty)
+      case Value.Lit(literal: Literal.StringValue) => whnf(evaluate(literal.constructorForm, Env.empty))
+      case reduced => expandStructure(recursor, reduced)
+    }
+  }
+
+  /**
+   * K-like reduction: for a recursor of a proposition with one constructor without fields, the major
+   * premise is that constructor, applied to the parameters of the major's type, when their types are
+   * equal.
+   */
+  private def constructorForK(recursor: ConstantInfo.Recursor, major: Thunk): Thunk = {
+    val majorType = whnf(typeOf(major))
+    val candidate = majorType match {
+      case Value.Applied(Head.Constant(name, levels), arguments) if recursor.majorInductive.contains(name) => {
+        environment.inductive(name).flatMap(_.constructors.headOption).map { constructor =>
+          Value.Applied(Head.Constant(constructor, levels), arguments.take(recursor.parameterCount))
+        }
+      }
+      case _ => None
+    }
+    candidate.map(Thunk.ready).filter(constructor => isDefEq(majorType, typeOf(constructor))).getOrElse(major)
+  }
+
+  /**
+   * Structure η on a major premise of a non-recursive structure type that is no constructor
+   * application, when the recursor eliminates into every sort: `mk p⃗ (e.0) … (e.(n−1))`. For a
+   * proposition this takes a proof apart: its fields are proofs, equal by proof irrelevance.
+   */
+  private def expandStructure(recursor: ConstantInfo.Recursor, major: Value): Value = {
+    recursor.majorInductive match {
+      case Some(inductive)
+      if recursor.isLargeEliminating && environment.isStructureLike(inductive) && !isConstructorApplication(major) => {
+        whnf(typeOf(Thunk.ready(major))) match {
+          case Value.Applied(Head.Constant(name, levels), parameters) if name == inductive => {
+            etaExpanded(Thunk.ready(major), inductive, levels, parameters).getOrElse(major)
+          }
+          case _ => major
+        }
+      }
+      case _ => major
+    }
+  }
+
+  private def etaExpanded(
+    major: Thunk,
+    inductive: Name,
+    levels: List[Level],
+    parameters: Vector[Thunk]
+  ): Option[Value] = {
+    for {
+      constructorName <- environment.inductive(inductive).flatMap(_.constructors.headOption)
+      constructor <- environment.constructor(constructorName)
+    } yield {
+      val fields = (0 until constructor.fieldCount).map(field => Thunk.ready(project(major, inductive, field)))
+      Value.Applied(Head.Constant(constructorName, levels), parameters.take(constructor.parameterCount) ++ fields)
+    }
+  }
+
+  private def isConstructorApplication(value: Value): Boolean = value match {
+    case Value.Applied(Head.Constant(name, _), _) => environment.constructor(name).isDefined
+    case _ => false
+  }
+
+  /*
+   * Quot.lift f h (Quot.mk r a) ⇝ f a        Quot.ind h (Quot.mk r a) ⇝ h a
+   */
+  private def reduceQuotient(elimination: QuotientElimination, arguments: Vector[Thunk]): Option[Value] = {
+    whnf(arguments(elimination.valuePosition).force) match {
+      case Value.Applied(Head.Constant(name, _), quotient)
+      if name == KnownNames.quotMk && quotient.size == Quotient.constructorArity => {
+        Some(apply(arguments(elimination.functionPosition).force, quotient.last))
+      }
+      case _ => None
+    }
+  }
+
+  // Weak head normalization
+
+  /** A stuck projection reduced through `whnf` of its structure, repeatedly; other values as they are. */
+  @tailrec
+  final def whnfCoreFull(value: Value): Value = value match {
+    case Value.Applied(Head.Projection(structure, field, struct), arguments) => {
+      projectConstructor(whnf(struct.force), structure, field) match {
+        case Some(projected) => whnfCoreFull(arguments.foldLeft(projected.force)(apply))
+        case None => value
+      }
+    }
+    case _ => value
+  }
+
+  /** The weak head normal form: `whnfCoreFull`, then the `Nat` extension or δ, repeatedly. */
+  def whnf(value: Value): Value = normalForms(IdentityKey(value))(normalize(value))
+
+  @tailrec
+  private def normalize(value: Value): Value = {
+    val core = whnfCoreFull(value)
+    reduceNat(core) match {
+      case Some(literal) => literal
+      case None => {
+        unfold(core) match {
+          case Some(unfolded) => normalize(unfolded)
+          case None => core
+        }
+      }
+    }
+  }
+
+  /*
+   * c.{ℓ⃗} a⃗ ⇝ v[u⃗ := ℓ⃗] a⃗    where c is a definition or theorem with parameters u⃗ and value v
+   */
+  /** The δ-unfolding of a constant application, if its head unfolds at the levels it is given. */
+  def unfold(value: Value): Option[Value] = value match {
+    case Value.Applied(Head.Constant(name, levels), arguments) => {
+      unfoldings(IdentityKey(value)) {
+        environment.find(name).flatMap(_.unfolding).filter(_.levelParams.length == levels.length).map { unfolding =>
+          val unfolded = instances((name, levels)) {
+            evaluate(unfolding.value, Env.at(LevelSubstitution.of(unfolding.levelParams, levels)))
+          }
+          arguments.foldLeft(unfolded)(apply)
+        }
+      }
+    }
+    case _ => None
+  }
+
+  // The Nat extension
+
+  /** A `Nat` literal or `Nat.zero` as a natural number. */
+  private def natValue(value: Value): Option[Natural] = value match {
+    case Value.Lit(Literal.NatValue(number)) => Some(number)
+    case Value.Applied(Head.Constant(name, Nil), arguments) if name == KnownNames.natZero && arguments.isEmpty => {
+      Some(Natural.zero)
+    }
+    case _ => None
+  }
+
+  /** `Nat.succ n` and the operations of `NatOperation` on arguments that reduce to literals. */
+  private def reduceNat(value: Value): Option[Value] = value match {
+    case Value.Applied(Head.Constant(name, Nil), Vector(argument)) if name == KnownNames.natSucc => {
+      natValue(whnf(argument.force)).map(number => literalOrFail(NatOperation.literal(number.successor, config)))
+    }
+    case Value.Applied(Head.Constant(name, Nil), Vector(left, right)) => {
+      for {
+        operation <- NatOperation.named(name)
+        leftNumber <- natValue(whnf(left.force))
+        rightNumber <- natValue(whnf(right.force))
+      } yield literalOrFail(operation.evaluate(leftNumber, rightNumber, config))
+    }
+    case _ => None
+  }
+
+  private def literalOrFail(result: Result[Expr, ResourceLimit]): Value = result match {
+    case Result.Ok(term) => evaluate(term, Env.empty)
+    case Result.Err(limit) => scope.fail(KernelError.ResourceLimitExceeded(limit))
+  }
+}

@@ -5,6 +5,9 @@ import scalean.kernel.environment.{ConstantInfo, ConstantVal, Environment, Quoti
 import scalean.kernel.term.{BinderInfo, Expr, KnownNames, Level, Local, LocalSupply, Name}
 import scalean.util.Result
 
+/** The argument positions of a quotient eliminator: the function it applies and the value it takes apart. */
+final case class QuotientElimination(functionPosition: Int, valuePosition: Int)
+
 /**
  * The quotient package: its four constants, the `Eq` they presuppose, and their reduction rules
  *
@@ -163,6 +166,14 @@ object Quotient {
   private val eliminators: Map[Name, Eliminator] =
     Map(KnownNames.quotLift -> signatures.lift, KnownNames.quotInd -> signatures.ind)
 
+  /** Where the eliminator named `name` takes the function it applies and the quotient value it takes apart. */
+  def eliminationOf(name: Name): Option[QuotientElimination] = eliminators.get(name).map { eliminator =>
+    QuotientElimination(eliminator.functionPosition, eliminator.valuePosition)
+  }
+
+  /** The number of arguments of a fully applied `Quot.mk r a`. */
+  val constructorArity: Int = signatures.mk.binders.size
+
   /** Reduces an eliminator applied to a quotient value that reduces to `Quot.mk r a`. */
   def reduce(term: Expr, whnf: Expr => Expr): Option[Expr] = {
     for {
@@ -180,7 +191,7 @@ object Quotient {
   /** The element `a` of a fully applied `Quot.mk r a`. */
   private def constructedElement(term: Expr): Option[Expr] = term match {
     case Expr.App(_, element)
-    if term.head.isConstantOf(KnownNames.quotMk) && term.argumentCount == signatures.mk.binders.size => {
+    if term.head.isConstantOf(KnownNames.quotMk) && term.argumentCount == constructorArity => {
       Some(element)
     }
     case _ => None

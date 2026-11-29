@@ -1,4 +1,4 @@
-package scalean.kernel.typing
+package scalean.kernel.semantic
 
 import scalean.kernel.contract.{KernelConfig, ResourceLimit}
 import scalean.kernel.term.{Expr, KnownNames, Literal, Name, Natural}

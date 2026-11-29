@@ -5,6 +5,7 @@ import scala.annotation.tailrec
 import scalean.kernel.contract.{KernelError, ResourceLimit}
 import scalean.kernel.environment.{ConstantInfo, ReducibilityHints, Unfolding}
 import scalean.kernel.quotient.Quotient
+import scalean.kernel.semantic.NatOperation
 import scalean.kernel.term.{Expr, KnownNames, LevelSubstitution, Literal, Name, Natural}
 import scalean.util.{Memo, Result}
 

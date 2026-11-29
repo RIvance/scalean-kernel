@@ -6,7 +6,7 @@ exported in lean4export's NDJSON format, re-checking every declaration and regen
 everything the kernel derives instead of trusting the export.
 
 **Reference.** The kernel of Lean v4.35/v4.36 (C++, `src/kernel`). Rules are cited by the
-reference's function names (`is_def_eq_core`, `inductive_reduce_rec`, …); §17 lists every
+reference's function names (`is_def_eq_core`, `inductive_reduce_rec`, …); §18 lists every
 deliberate deviation.
 
 **Priorities.** Soundness first: no ill-typed declaration is accepted. Then completeness with
@@ -41,7 +41,7 @@ source fold (one input), a replay (one run). It is private and never escapes.
 **Sharing.** Lean terms share subterms: an export, and every environment, describes a DAG whose
 unfolding as a tree can be exponentially large. A computation that recurses into subterms
 without regard to sharing is therefore exponential in the depth of a term. This is the only
-reason the kernel memoizes (§16): derived properties are fields of each node; a traversal
+reason the kernel memoizes (§17): derived properties are fields of each node; a traversal
 remembers its result per node and binder depth, and a comparison per pair of nodes; a checking
 session remembers what it has inferred, reduced and proven equal.
 
@@ -67,7 +67,8 @@ configuration.
 | `scalean.kernel.environment` | Constants, declarations, the environment | `kernel.term` |
 | `scalean.kernel.contract` | What every kernel operation shares: `Admission`, `Admissibility`, `KernelError`, `KernelConfig`, `KernelScope` | `kernel.environment`, `kernel.term`, `util` |
 | `scalean.kernel.quotient` | The quotient package | `kernel.contract`, `kernel.environment` |
-| `scalean.kernel.typing` | Checking sessions: inference, reduction, conversion, literal extensions | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
+| `scalean.kernel.semantic` | Values: evaluation, weak head normalization and readback; the `Nat` operations | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
+| `scalean.kernel.typing` | Checking sessions: inference, reduction, conversion, literal extensions | `kernel.semantic`, `kernel.quotient`, `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.inductive` | Inductive declarations and their recursors | `kernel.typing` |
 | `scalean.kernel` | `Kernel`: admission of declarations | `kernel.inductive`, `kernel.typing`, `kernel.quotient` |
 | `scalean.source` | The input contract: `DeclarationSource`, `SourceDeclaration`, `Provenance`, `SourceError`, `InputProblem` | `kernel.environment` |
@@ -296,7 +297,7 @@ the declaration added: for an inductive declaration its types,
 then their constructors, then the recursors (those of auxiliary types last).
 
 `KernelConfig` holds the options of the kernel, each documented with its default: the bound on the
-size of `Nat` literals (§12).
+size of `Nat` literals (§13).
 
 `KernelError` is an enum of structured failures, refined by nested enums: references (unknown or
 redeclared constants, level parameter misuse, unsafe or partial references, free variables in a
@@ -314,7 +315,7 @@ so callers only see `Result`.
 
 A `TypeChecker` is one session: an environment snapshot, the universe parameters checked terms may
 mention, a safety mode, the configuration, the local supply, the failure scope, and its memo
-tables (§16). A session serves one declaration, or one phase of an inductive declaration, since
+tables (§17). A session serves one declaration, or one phase of an inductive declaration, since
 each phase sees a different environment. Its three parts, inference, reduction (§8) and
 conversion (§9), are parts of one object because they call each other.
 
@@ -371,12 +372,12 @@ Side conditions, as in the reference:
 - ζ: a `let` substitutes its value; a `let`-bound local reduces to its value;
 - projections of constructor applications of the projected structure (a string literal is first
   expanded to its constructor form);
-- ι: recursors (below) and quotients (§11).
+- ι: recursors (below) and quotients (§12).
 
 In conversion, projections are reduced cheaply: the structure is reduced with `whnfCore`, not
 `whnf`, so that `a.i ≡ b.i` can be decided by `a ≡ b` before either structure is evaluated.
 
-`whnf` repeats `whnfCore`, the `Nat` extension (§12) and the unfolding of a head definition or
+`whnf` repeats `whnfCore`, the `Nat` extension (§13) and the unfolding of a head definition or
 theorem whose universe arity matches. Theorems unfold at the opaque hint, so conversion unfolds
 them after every definition; opaque constants and axioms never unfold.
 
@@ -430,7 +431,107 @@ Recursor reduction (`inductive_reduce_rec`):
    literal against a `String.ofList` application; unit-like types (a non-recursive structure whose
    constructor has no fields, so that equal types suffice). Otherwise the terms are not equal.
 
-## 10. Declarations
+## 10. Values (`scalean.kernel.semantic`)
+
+The sessions of §7–9 reduce terms. `scalean.kernel.semantic` performs the same reductions on
+*values*: terms evaluated into weak head normal form, whose parts that are not yet needed stay
+suspended.
+
+### 10.1 Representation
+
+```scala
+enum Value {
+  case Sort(level: Level)
+  case Pi(name: Name, domain: Thunk, codomain: Closure, info: BinderInfo)
+  case Lambda(name: Name, domain: Thunk, body: Closure, info: BinderInfo)
+  case Lit(literal: Literal)
+  case Applied(head: Head, arguments: Vector[Thunk])
+}
+
+enum Head {
+  case Free(variable: Variable)
+  case Constant(name: Name, levels: List[Level])
+  case Projection(structure: Name, field: Int, struct: Thunk)
+}
+
+enum Closure { case Body(env: Env, term: Expr) }
+enum Entry { case Untyped(value: Thunk); case Typed(value: Thunk, tpe: Thunk) }
+enum Origin { case Delayed(env: Env, term: Expr); case Ready(value: Value); case Defined(variable: Variable) }
+```
+
+- A value is in weak head normal form without δ: what `whnf_core` computes with cheap
+  projections (§8). An `Applied` value is *neutral* when its head is a variable, a stuck
+  projection, or a constant whose reduction is stuck; *canonical* when its head is a constructor;
+  and *glued* when its head is a definition or theorem: it keeps its rigid form, and its
+  unfolding is computed only when asked for.
+- A stuck projection keeps its structure as a thunk, so that readback shows the projection of the
+  unreduced structure, as `whnf_core` returns it.
+- A `Thunk` is call-by-need: its value is computed once, when first forced. It keeps its origin:
+  a term in an environment, a value that needed no computation, or a `let`-bound variable, whose
+  forcing is ζ.
+- An `Env` holds the instantiation of universe parameters and the entries of the bound
+  variables, the entry of `#0` last, in a persistent vector. An entry made by β or ζ is
+  `Untyped`; one made by checking also holds the declared type.
+- A `Variable` is a local of the checking context, with its type and, for a `let`, its
+  definition, as thunks. An evaluator makes one variable per local; variables are equal iff their
+  locals are.
+
+Terms keep de Bruijn indices. Values identify variables by their locals, which are unique within
+a declaration, rather than by de Bruijn levels, so that a value means the same in every scope:
+a table keyed by a value's identity is valid wherever the value occurs.
+
+### 10.2 Evaluation
+
+An `Evaluator` belongs to one session: an environment, the configuration, and the session's
+`Judgements`, the type of a value and definitional equality, which K-like reduction and
+structure η need.
+
+```text
+evaluate(#i, ρ)              = force(ρ(i))
+evaluate(x, ρ)               = the variable of the local x, or its definition for a let (ζ)
+evaluate(Sort ℓ, ρ)          = Sort(ℓ[ρ.levels])
+evaluate(c.{ℓ⃗}, ρ)           = Applied(Constant(c, ℓ⃗[ρ.levels]), [])           no δ
+evaluate(f a, ρ)             = apply(evaluate(f, ρ), delay(a, ρ))
+evaluate(fun x : A => b, ρ)  = Lambda(x, delay(A, ρ), Body(ρ, b))
+evaluate((x : A) → B, ρ)     = Pi(x, delay(A, ρ), Body(ρ, B))
+evaluate(let x := v; b, ρ)   = evaluate(b, ρ :+ Untyped(delay(v, ρ)))              ζ
+evaluate(e.i, ρ)             = project(delay(e, ρ), S, i)
+
+apply(Lambda(_, _, Body(ρ, b)), a) = evaluate(b, ρ :+ Untyped(a))                  β
+apply(Applied(h, a⃗), a)            = Applied(h, a⃗ :+ a), reduced by ι once its major premise is supplied
+project(s, S, i)                   = the field if s is a constructor application of S (a string literal
+                                     counts as its constructor form), otherwise Applied(Projection(S, i, s), [])
+```
+
+`delay(t, ρ)` is the thunk of `ρ(i)` for `#i`, a ready value for a sort, constant or literal,
+and otherwise a delayed thunk, one per term and environment.
+
+ι follows `inductive_reduce_rec` (§8): when an application of a recursor receives its major
+premise, the major's constructor form is found by K-like reduction, `whnf`, the constructor
+forms of literals and structure η (when the recursor eliminates into every sort), and the rule
+of its constructor applies. A quotient eliminator reduces once its quotient value is supplied
+and reduces to `Quot.mk r a`. Reduction depends only on the major premise, so an application
+that does not reduce when it is supplied never does.
+
+Evaluation assumes well-typed input, as the reductions of §8 do. A non-function in function
+position is a violated invariant.
+
+### 10.3 Weak head normalization
+
+- `whnfCoreFull(v)` reduces a stuck projection through `whnf` of its structure, repeatedly.
+- `unfold(v)` is the δ-unfolding of a constant application whose head unfolds at the levels it is
+  given (§5): the constant's value at those levels, applied to the arguments.
+- `whnf(v)` repeats `whnfCoreFull`, then the `Nat` extension (§13), then `unfold`.
+
+### 10.4 Readback
+
+`Readback.readback` turns a value into a term. It is syntactic: a thunk is read back from its
+origin, its term with the environment substituted, and never forced; a closure likewise, under
+its binder. Only the head structure that evaluation computed is new, so the readback of
+`whnf(evaluate(t))` has the shape of `whnf(t)` in §8: a reduced head over unreduced,
+instantiated arguments. Variables read back as their locals.
+
+## 11. Declarations
 
 Common checks (`check_constant_val`): the name is fresh, the level parameters are distinct, and
 the type is a closed term whose type is a sort. Values are closed terms as well.
@@ -443,7 +544,7 @@ the type is a closed term whose type is a sort. Values are closed terms as well.
 - Mutual definitions: unsafe or partial only, with equal safety and level parameters and distinct
   names; all types first, then all values in the environment extended by the block.
 
-### 10.1 Inductive declarations
+### 11.1 Inductive declarations
 
 Following `add_inductive`, `elim_nested_inductive_fn` and `add_inductive_fn`, in their order:
 
@@ -490,7 +591,7 @@ Following `add_inductive`, `elim_nested_inductive_fn` and `add_inductive_fn`, in
 
 Every name a phase declares must be fresh in the environment extended by the phases before it.
 
-## 11. Quotients (`scalean.kernel.quotient`)
+## 12. Quotients (`scalean.kernel.quotient`)
 
 The quotient declaration requires `Eq` to be an inductive type with one universe parameter and one
 constructor, typed `{α : Sort u} → α → α → Prop` and `{α : Sort u} → (a : α) → Eq a a`. It adds:
@@ -507,7 +608,7 @@ Quot.ind.{u}    : {α : Sort u} → {r : α → α → Prop} → {β : Quot r �
 `Quot.lift f h q x⃗` reduces to `f a x⃗` and `Quot.ind h q x⃗` to `h a x⃗` when `q` reduces to
 `Quot.mk r a`.
 
-## 12. Literal extensions
+## 13. Literal extensions
 
 **Nat.** A `Nat` literal relates to `Nat.zero` and `Nat.succ` through its constructor form (§4.5)
 and through offsets in conversion (§9). `whnf` evaluates `Nat.succ` and the operations
@@ -527,7 +628,7 @@ projections, recursor major premises, and conversion against `String.ofList` app
 **Prelude.** As in the reference kernel, the constants named in `KnownNames` are assumed to be
 Lean's prelude constants; the extensions do not re-verify their definitions.
 
-## 13. Sources (`scalean.source`, `scalean.source.ndjson`)
+## 14. Sources (`scalean.source`, `scalean.source.ndjson`)
 
 ```scala
 enum SourceDeclaration {
@@ -577,12 +678,12 @@ value:
 
 `mdata` annotations and the `nondep` flag of `let` have no meaning for checking and are dropped.
 
-## 14. Replay (`scalean.replay`)
+## 15. Replay (`scalean.replay`)
 
 A replay admits a source's declarations and returns a summary or the first failure. It checks
 several declarations at once; its result is that of admitting them one by one in source order.
 
-### 14.1 Nodes
+### 15.1 Nodes
 
 `ReplayReader` folds the source into *nodes*, one per admission, numbered by their *position* in
 the order a sequential replay makes the admissions:
@@ -608,7 +709,7 @@ the constants that literals stand for, §4.5), and for the quotient declaration 
 Dependencies precede their node, so the nodes form a DAG in source order, each mutual block being
 one node.
 
-### 14.2 Schedule
+### 15.2 Schedule
 
 `Schedule` is an immutable state that three events advance: a node read, the outcome of a check,
 and the end of the source. Each event yields the next state and the nodes to start.
@@ -624,7 +725,7 @@ and the end of the source. Each event yields the next state and the nodes to sta
 Each event costs time proportional to the dependencies it adds or resolves, so a replay is linear
 in its nodes and dependencies.
 
-### 14.3 Determinism
+### 15.3 Determinism
 
 A check is a deterministic function of its node and the environment before it. When every node
 before position F is valid, the exported constants before each of them are the admitted ones, so
@@ -636,7 +737,7 @@ an exhausted stack, which is per thread.
 Memory is the exception: every running check shares it. A check that exhausts it while others
 run is not concluded; from then on nodes run one at a time, and it runs again alone.
 
-### 14.4 Threads
+### 15.4 Threads
 
 The calling thread reads the source, advances the schedule and starts checks; `jobs` worker
 threads, each with the configured stack size, run them. A check receives only immutable values,
@@ -648,7 +749,7 @@ returns. Reading overlaps checking, and the source's tables are dropped when its
 differs (with the differing fields), a derived constant that is unexpected or missing, a
 non-canonical quotient constant, or a problem of the declaration stream.
 
-## 15. Command line (`scalean.cli`)
+## 16. Command line (`scalean.cli`)
 
 ```text
 scalean-kernel [--nat-literal-limit BYTES] [--stack-size BYTES] [--jobs N] [--verbose] FILE|-
@@ -666,9 +767,9 @@ An invalid command line exits with 64, distinct from every verdict.
 The verdict is printed on standard output, diagnostics on standard error. Checking recurses as deep
 as the terms are nested, so each checking thread, and the thread reading the export, has the stack
 size the options give. `--jobs` sets how many declarations are checked at once, by default the
-number of processors; the verdict does not depend on it (§14.3).
+number of processors; the verdict does not depend on it (§15.3).
 
-## 16. Memoization
+## 17. Memoization
 
 Memoization exists only because terms are DAGs (§2). Each memo table belongs to one computation
 and is dropped with it; its keys capture everything the memoized function reads; the function is
@@ -684,13 +785,19 @@ deterministic, and entries are never changed.
 | values of definitions and theorems, and recursor rules, instantiated at given levels | a session | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
 | proven equalities | a session | an equality, once established, holds in the session's environment |
 | failed argument comparisons in lazy delta | a session | only skips repeating a comparison that failed; the conversion continues as without it |
+| evaluated compound terms, as thunks | an evaluator | evaluation is deterministic in the term, the entries of its environment and the universe instantiation; an environment never changes its entries, and a closed term reads only the instantiation |
+| forced values | the thunk | call-by-need: the value is computed once, from an immutable origin |
+| variables and the thunks standing for them, per local | an evaluator | locals are unique within a declaration |
+| values of constants and recursor rules at given levels | an evaluator | an instance depends only on the constant, the levels and the environment |
+| `whnf` and δ-unfoldings, per value | an evaluator | both are deterministic functions of an immutable value |
+| terms of values and thunks | one readback | values and thunks are immutable, so their terms never change |
 
-Every table belongs to one thread; the threads of a replay share only immutable values (§14.4).
+Every table belongs to one thread; the threads of a replay share only immutable values (§15.4).
 
 Eager reduction (§7) is not part of any key: it only lets conversion find more equalities, all of
 them valid, so a result found in either mode is correct in both.
 
-## 17. Deviations from the reference
+## 18. Deviations from the reference
 
 | Area | Reference (v4.35) | scalean-kernel | Effect |
 |---|---|---|---|
