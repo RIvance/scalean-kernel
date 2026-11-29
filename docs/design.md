@@ -542,7 +542,9 @@ position is a violated invariant.
 origin, its term with the environment substituted, and never forced; a closure likewise, under
 its binder. Only the head structure that evaluation computed is new, so the readback of
 `whnf(evaluate(t))` has the shape of `whnf(t)` in §8: a reduced head over unreduced,
-instantiated arguments. Variables read back as their locals.
+instantiated arguments. Variables read back as their locals. The term of a value or thunk is
+determined by its immutable parts, so each keeps it in a lazy field and a shared part is read back
+once; entries of an environment that a term does not mention are not read back.
 
 ### 10.5 Sessions on values
 
@@ -875,10 +877,18 @@ number of processors; the verdict does not depend on it (§15.3).
 
 ## 17. Memoization
 
-Memoization exists only because terms are DAGs (§2). Each memo table belongs to one computation
-and is dropped with it; its keys capture everything the memoized function reads; the function is
-deterministic, and entries are never changed. Every table belongs to one thread; the threads of a
-replay share only immutable values (§15.4). No table is global, and no object is pooled.
+Memoization exists only because terms are DAGs (§2). A cache is either a lazy field or a table.
+
+- A lazy field of an immutable object holds a value fully determined by that object's own
+  immutable data. Its meaning lasts as long as the object, wherever it is read, so it holds
+  nothing that a computation could make stale.
+- A table holds what also depends on something outside its key: the environment of a session, the
+  substitution of one traversal, the second object of a pair. It belongs to the computation that
+  fixes that context and is dropped with it. Its keys capture everything the memoized function
+  reads; the function is deterministic, and entries are never changed.
+
+Every table belongs to one thread; the threads of a replay share only immutable values (§15.4).
+No table is global, no object is pooled, and no `object` holds mutable state.
 
 **Terms.** These are shared by every computation.
 
@@ -906,10 +916,10 @@ values reach it.
 |---|---|---|---|
 | forced value | lazy field of the thunk | — | call-by-need: the value is computed once, by the evaluator that made the thunk, from an immutable origin |
 | free variables of a thunk | lazy field of the thunk | — | a property of the immutable origin |
-| structural hash of a thunk, of a value | lazy fields | — | a property of the immutable origin or parts |
-| hashes of instantiated terms | one hash computation | node, environment and binder depth | environments never change their entries |
+| structural hash of a thunk, of a value, of a closure | lazy fields | — | a property of the immutable origin, parts, or environment and term |
+| term of a thunk, of a value (readback) | lazy fields | — | a property of the immutable origin or parts; an entry the term does not mention is not read back |
+| hashes of instantiated terms within one term | one hash computation | node, environment and binder depth | environments never change their entries; no single object stands for a node in an environment at a depth |
 | syntactic comparisons | one comparison | pair of parts, by identity | the parts of thunks and values never change |
-| terms of values and thunks | one readback | value or thunk, by identity | values and thunks are immutable, so their terms never change |
 | thunks of compound terms | the session | occurrence (`Occurrence`) | evaluation reads only the term, the entries of its loose bound variables and the universe instantiation; entries never change |
 | variables and the thunks standing for them | the session | local | locals are unique within the declaration's supply |
 | values of constants and recursor rules at given levels | the session | constant and levels (and constructor) | an instance depends only on these and the session's environment |
@@ -919,11 +929,14 @@ values reach it.
 | proven equalities | the session | unordered pair of terms (`SyntacticKey`) | an equality depends only on the terms and the session's environment |
 | failed argument comparisons in lazy δ | the session | unordered pair of terms (`SyntacticKey`) | only skips repeating a comparison that failed |
 
-Results that depend on the session (a value's `whnf`, unfolding and type) are kept in the
-session's tables, not in fields of values. Values are plain data that readback, error reports and
-tests also hold; a field would keep a session's result reachable wherever the value goes, while a
-table is dropped with its session. Fields hold only what their object determines by itself, and
-a thunk's forced value, which the one evaluator that made the thunk computes.
+Results that depend on the session (a value's `whnf`, unfolding and type, the variable of a local)
+are kept in the session's tables, not in fields of values or locals: they also depend on the
+session's environment, which a value does not carry, and a local is seen by every session of its
+declaration. A table is dropped with its session. Fields hold only what their object determines
+by itself, and a thunk's forced value, which the one evaluator that made the thunk computes.
+
+The quotient package's signatures are built once, with locals of a supply that is not kept; the
+shapes of `Eq` and `Eq.refl` it checks are built with a supply of their own check.
 
 Eager reduction (§7) is part of no key. In the syntactic checker it is a flag of the session,
 which holds for every comparison made while it is set, also those that reduction makes, as in the

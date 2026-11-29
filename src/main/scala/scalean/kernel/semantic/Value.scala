@@ -53,7 +53,13 @@ enum Value {
     }
   }
 
-  override def toString: String = Readback.readback(this).toString
+  /**
+   * The term this value stands for (`Readback`): a property of the value's parts, which never
+   * change, computed at most once.
+   */
+  lazy val term: Expr = Readback.termOf(this)
+
+  override def toString: String = term.toString
 }
 
 /** The head of an applied value, as the reference's terms have them. */
@@ -162,8 +168,11 @@ enum Closure {
     case Body(env, term) => env.hasFreeVariablesIn(term, 1)
   }
 
-  /** The structural hash of the body, under its binder. */
-  def structuralHash: Long = this match {
+  /**
+   * The structural hash of the body, under its binder: a property of the environment and the term,
+   * which never change, computed at most once.
+   */
+  lazy val structuralHash: Long = this match {
     case Body(env, term) => env.structuralHashOf(term, 1)
   }
 }
@@ -189,7 +198,13 @@ final class Thunk private (val origin: Origin, compute: () => Value) {
    */
   lazy val structuralHash: Long = origin.structuralHash
 
-  override def toString: String = Readback.readback(this).toString
+  /**
+   * The term the thunk stands for (`Readback`), read back from its origin without forcing it. It is
+   * a property of the origin, and so is computed at most once.
+   */
+  lazy val term: Expr = Readback.termOf(origin)
+
+  override def toString: String = term.toString
 }
 
 object Thunk {

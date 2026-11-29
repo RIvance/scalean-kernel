@@ -16,20 +16,22 @@ final case class QuotientElimination(functionPosition: Int, valuePosition: Int)
  * }}}
  */
 object Quotient {
-  private val signatures = Signatures(LocalSupply())
+
+  /** The signatures of the four constants, built once with locals of a supply that is not kept. */
+  private val canonical: PackageSignatures = Signatures(LocalSupply()).ofPackage
 
   /** The constants of the quotient declaration, in the reference kernel's order. */
   val constants: List[ConstantInfo.Quotient] = {
     val (u, v) = (KnownNames.quotientUniverse, KnownNames.quotientLiftUniverse)
     List(
-      ConstantInfo.Quotient(ConstantVal(KnownNames.quot, List(u), signatures.quot.tpe), QuotientKind.Type),
-      ConstantInfo.Quotient(ConstantVal(KnownNames.quotMk, List(u), signatures.mk.tpe), QuotientKind.Constructor),
+      ConstantInfo.Quotient(ConstantVal(KnownNames.quot, List(u), canonical.quot.tpe), QuotientKind.Type),
+      ConstantInfo.Quotient(ConstantVal(KnownNames.quotMk, List(u), canonical.mk.tpe), QuotientKind.Constructor),
       ConstantInfo.Quotient(
-        ConstantVal(KnownNames.quotLift, List(u, v), signatures.lift.signature.tpe),
+        ConstantVal(KnownNames.quotLift, List(u, v), canonical.lift.signature.tpe),
         QuotientKind.Lift
       ),
       ConstantInfo.Quotient(
-        ConstantVal(KnownNames.quotInd, List(u), signatures.ind.signature.tpe),
+        ConstantVal(KnownNames.quotInd, List(u), canonical.ind.signature.tpe),
         QuotientKind.Induction
       )
     )
@@ -52,7 +54,14 @@ object Quotient {
     def valuePosition: Int = signature.positionOf(value)
   }
 
-  /** The canonical types of the package and of the `Eq` it presupposes, written with named locals. */
+  /** The signatures of the package's four constants. */
+  final private case class PackageSignatures(quot: Signature, mk: Signature, lift: Eliminator, ind: Eliminator)
+
+  /**
+   * The canonical types of the package and of the `Eq` it presupposes, written with named locals of
+   * `locals`. Each use of these builds new locals, so a builder belongs to the computation that
+   * makes it, together with its supply.
+   */
   final private class Signatures(locals: LocalSupply) {
     private val u = Level.Param(KnownNames.quotientUniverse)
     private val v = Level.Param(KnownNames.quotientLiftUniverse)
@@ -75,21 +84,24 @@ object Quotient {
       Expr.applications(Expr.Const(KnownNames.eq, List(universe)), List(tpe, left, right))
     }
 
+    /** The signatures of the four constants of the package. */
+    def ofPackage: PackageSignatures = PackageSignatures(quot, mk, lift, ind)
+
     /** `{α : Sort u} → (α → α → Prop) → Sort u` */
-    val quot: Signature = {
+    def quot: Signature = {
       val alpha = carrier(u)
       Signature(Vector(alpha, relationOn(alpha, BinderInfo.Default)), Expr.Sort(u))
     }
 
     /** `{α : Sort u} → (r : α → α → Prop) → α → Quot r` */
-    val mk: Signature = {
+    def mk: Signature = {
       val alpha = carrier(u)
       val relation = relationOn(alpha, BinderInfo.Default)
       Signature(Vector(alpha, relation, local(KnownNames.quotientElement, alpha.toExpr)), quotient(alpha, relation))
     }
 
     /** `{α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β) → (∀ a b, r a b → f a = f b) → Quot r → β` */
-    val lift: Eliminator = {
+    def lift: Eliminator = {
       val alpha = carrier(u)
       val relation = relationOn(alpha, BinderInfo.Implicit)
       val beta = local(KnownNames.quotientResult, Expr.Sort(v), BinderInfo.Implicit)
@@ -104,7 +116,7 @@ object Quotient {
     }
 
     /** `{α : Sort u} → {r : α → α → Prop} → {β : Quot r → Prop} → (∀ a, β (Quot.mk r a)) → ∀ q, β q` */
-    val ind: Eliminator = {
+    def ind: Eliminator = {
       val alpha = carrier(u)
       val relation = relationOn(alpha, BinderInfo.Implicit)
       val motive = local(KnownNames.quotientResult, arrow(quotient(alpha, relation), Expr.prop), BinderInfo.Implicit)
@@ -145,13 +157,14 @@ object Quotient {
    * `Eq.refl.{u} : {α : Sort u} → (a : α) → Eq a a`.
    */
   def checkPrerequisite(environment: Environment): Result[Unit, QuotientError] = {
+    val expected = Signatures(LocalSupply())
     environment.inductive(KnownNames.eq) match {
       case None => Result.Err(QuotientError.MissingEq)
       case Some(eq) => {
         (eq.levelParams, eq.constructors) match {
-          case (List(universe), List(reflName)) if eq.tpe == signatures.eq(universe) => {
+          case (List(universe), List(reflName)) if eq.tpe == expected.eq(universe) => {
             environment.constructor(reflName) match {
-              case Some(refl) if refl.levelParams.length == 1 && refl.tpe == signatures.refl(refl.levelParams.head) => {
+              case Some(refl) if refl.levelParams.length == 1 && refl.tpe == expected.refl(refl.levelParams.head) => {
                 Result.Ok(())
               }
               case _ => Result.Err(QuotientError.UnexpectedEqRefl)
@@ -164,7 +177,7 @@ object Quotient {
   }
 
   private val eliminators: Map[Name, Eliminator] =
-    Map(KnownNames.quotLift -> signatures.lift, KnownNames.quotInd -> signatures.ind)
+    Map(KnownNames.quotLift -> canonical.lift, KnownNames.quotInd -> canonical.ind)
 
   /** Where the eliminator named `name` takes the function it applies and the quotient value it takes apart. */
   def eliminationOf(name: Name): Option[QuotientElimination] = eliminators.get(name).map { eliminator =>
@@ -172,7 +185,7 @@ object Quotient {
   }
 
   /** The number of arguments of a fully applied `Quot.mk r a`. */
-  val constructorArity: Int = signatures.mk.binders.size
+  val constructorArity: Int = canonical.mk.binders.size
 
   /** Reduces an eliminator applied to a quotient value that reduces to `Quot.mk r a`. */
   def reduce(term: Expr, whnf: Expr => Expr): Option[Expr] = {
