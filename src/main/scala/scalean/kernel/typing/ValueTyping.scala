@@ -157,7 +157,7 @@ trait ValueTyping { self: Session =>
       if dependsOnBinder(codomain) && inProposition && !isProposition(domain.force) then {
         invalid(ProjectionError.DataFromProposition(earlier))
       }
-      instance(codomain, projectionOf(struct, structure, earlier))
+      instance(codomain, delayProjection(struct, structure, earlier))
     }
     val (domain, _) = domainAndCodomain(fieldType)
     if inProposition && !isProposition(domain.force) then invalid(ProjectionError.DataFromProposition(fieldIndex))
@@ -166,10 +166,5 @@ trait ValueTyping { self: Session =>
 
   private def dependsOnBinder(closure: Closure): Boolean = closure match {
     case Closure.Body(_, term) => term.hasLooseBVar(0)
-  }
-
-  /** `struct.field` as a thunk, projected when forced. */
-  private def projectionOf(struct: Thunk, structure: Name, field: Int): Thunk = {
-    delay(Expr.Projection(structure, field, Expr.BVar(0)), Env.empty :+ Entry.Untyped(struct))
   }
 }

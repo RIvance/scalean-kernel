@@ -25,23 +25,6 @@ trait Judgements {
 }
 
 /**
- * What a computation on a term in an environment reads besides the term: the entries of the
- * environment, or, for a closed term, only the instantiation of universe parameters. A memo keyed
- * by a term and its scope is valid when the computation is deterministic in these: environments
- * never change their entries.
- */
-enum TermScope {
-  case Closed(levels: LevelSubstitution)
-  case Open(env: IdentityKey[Env])
-}
-
-object TermScope {
-  def of(term: Expr, env: Env): TermScope = {
-    if term.hasLooseBVars then Open(IdentityKey(env)) else Closed(env.levels)
-  }
-}
-
-/**
  * Evaluation of terms into values, and weak head normalization of values, for one checking session:
  * an environment, the configuration, the locals of the declaration, and the session's typing
  * judgements.
@@ -60,10 +43,12 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
 ) extends Judgements {
 
   /**
-   * The thunk of each compound term evaluated, by term and scope. Every occurrence of a shared node
-   * in one environment shares one thunk, and is evaluated at most once.
+   * The thunk of each compound term evaluated, by occurrence (`Occurrence`): evaluation reads only
+   * the term, the entries of its loose bound variables and the universe instantiation. Occurrences
+   * of one term over the same entries, in any environment and under any binders, share one thunk
+   * and are evaluated at most once.
    */
-  private val delayed = Memo[(Expr, TermScope), Thunk]()
+  private val delayed = Memo[Occurrence, Thunk]()
 
   /** One variable, and one thunk standing for it, per local; locals are unique within a declaration. */
   private val variables = Memo[LocalId, Variable]()
@@ -102,7 +87,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     case Expr.BVar(index) => env.entry(index).value
     case Expr.FVar(local) => reference(local)
     case Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => Thunk.ready(evaluate(term, env))
-    case _ => delayed((term, TermScope.of(term, env)))(Thunk.delayed(term, env)(compute(term, env)))
+    case _ => delayed(Occurrence.of(term, env))(Thunk.delayed(term, env)(compute(term, env)))
   }
 
   /** The variable of a local of the checking context. */
@@ -154,6 +139,11 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     case Closure.Body(env, term) => evaluate(term, env :+ Entry.Untyped(argument))
   }
 
+  /** The body of `closure` with its binder instantiated by `argument`, evaluated when forced. */
+  def delayInstance(closure: Closure, argument: Thunk): Thunk = closure match {
+    case Closure.Body(env, term) => delay(term, env :+ Entry.Untyped(argument))
+  }
+
   /*
    * (fun x => b) a ⇝ b[x := a]                 β
    * rec p⃗ m⃗ c⃗ i⃗ (k q⃗ f⃗) ⇝ rhs p⃗ m⃗ c⃗ f⃗        ι, once the major premise is supplied
@@ -177,8 +167,13 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     }
   }
 
+  /** `struct.field` as a thunk, projected when forced. */
+  def delayProjection(struct: Thunk, structure: Name, field: Int): Thunk = {
+    delay(Expr.Projection(structure, field, Expr.BVar(0)), Env.empty :+ Entry.Untyped(struct))
+  }
+
   /** The field of a constructor application of `structure`; a string literal counts as its constructor form. */
-  private def projectConstructor(struct: Value, structure: Name, field: Int): Option[Thunk] = {
+  def projectConstructor(struct: Value, structure: Name, field: Int): Option[Thunk] = {
     val constructed = struct match {
       case Value.Lit(literal: Literal.StringValue) => whnf(evaluate(literal.constructorForm, Env.empty))
       case _ => struct
@@ -374,7 +369,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   // The Nat extension
 
   /** A `Nat` literal or `Nat.zero` as a natural number. */
-  private def natValue(value: Value): Option[Natural] = value match {
+  def natValue(value: Value): Option[Natural] = value match {
     case Value.Lit(Literal.NatValue(number)) => Some(number)
     case Value.Applied(Head.Constant(name, Nil), arguments) if name == KnownNames.natZero && arguments.isEmpty => {
       Some(Natural.zero)
@@ -382,8 +377,15 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     case _ => None
   }
 
+  /** Whether the value is `Nat.succ n` or a `NatOperation` on two arguments: what `reduceNat` may compute. */
+  def isNatComputation(value: Value): Boolean = value match {
+    case Value.Applied(Head.Constant(name, Nil), Vector(_)) => name == KnownNames.natSucc
+    case Value.Applied(Head.Constant(name, Nil), Vector(_, _)) => NatOperation.named(name).isDefined
+    case _ => false
+  }
+
   /** `Nat.succ n` and the operations of `NatOperation` on arguments that reduce to literals. */
-  private def reduceNat(value: Value): Option[Value] = value match {
+  def reduceNat(value: Value): Option[Value] = value match {
     case Value.Applied(Head.Constant(name, Nil), Vector(argument)) if name == KnownNames.natSucc => {
       natValue(whnf(argument.force)).map(number => literalOrFail(NatOperation.literal(number.successor, config)))
     }

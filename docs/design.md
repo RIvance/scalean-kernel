@@ -62,12 +62,12 @@ configuration.
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `scalean.util` | `Result`, `Memo`, `MemoSet`, `Duplicates` | — |
+| `scalean.util` | `Result`, `Memo`, `MemoSet`, `IdentityKey`, `UnorderedPair`, `Duplicates` | — |
 | `scalean.kernel.term` | Names, natural numbers, levels, literals, terms and their operations | `util` |
 | `scalean.kernel.environment` | Constants, declarations, the environment | `kernel.term` |
 | `scalean.kernel.contract` | What every kernel operation shares: `Admission`, `Admissibility`, `KernelError`, `KernelConfig`, `KernelScope` | `kernel.environment`, `kernel.term`, `util` |
 | `scalean.kernel.quotient` | The quotient package | `kernel.contract`, `kernel.environment` |
-| `scalean.kernel.semantic` | Values: evaluation, weak head normalization and readback; the `Nat` operations | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
+| `scalean.kernel.semantic` | Values: evaluation, weak head normalization, readback and syntactic equality; the `Nat` operations | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.typing` | Checking sessions on terms and on values: inference, reduction, conversion, literal extensions | `kernel.semantic`, `kernel.quotient`, `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.inductive` | Inductive declarations and their recursors | `kernel.typing` |
 | `scalean.kernel` | `Kernel`: admission of declarations | `kernel.inductive`, `kernel.typing`, `kernel.quotient` |
@@ -200,11 +200,17 @@ closed, so locals never outlive their declaration.
 **Derived properties.** Each node defines, by structural recursion and computed once per node:
 
 - `looseBVarRange`: one more than the largest loose bound-variable index, zero for a closed term;
+- `looseBVars`: the set of loose bound-variable indices that occur;
 - `hasFreeVariables`, `hasLevelParams`;
 - `structuralHash`, a 64-bit hash consistent with equality. Along a chain of applications each
   node's hash is one fixed function of the hash below it, and an iterated b-bit function repeats
   after about 2^(b/2) steps; past that point every node collides with an earlier one and equality
-  checks walk the chain. 64 bits put that point beyond any term that fits in memory.
+  checks walk the chain. 64 bits put that point beyond any term that fits in memory. The hash is
+  built node by node by `StructuralHash`, so that whatever stands for a term in another
+  representation (a value, a term over an environment) can hash as that term;
+- `shapeHash`, the same hash with every bound variable counted alike, consistent with
+  `LooseRenaming`: alpha-equivalence up to an order-preserving renumbering of the loose bound
+  variables, under which a term and the same term under more binders are equivalent.
 
 **Equality is alpha-equivalence**: structure with binder names and binder information ignored, as
 in Lean's `Expr.eqv`. One comparison decides each pair of nodes once.
@@ -506,7 +512,12 @@ project(s, S, i)                   = the field if s is a constructor application
 ```
 
 `delay(t, ρ)` is the thunk of `ρ(i)` for `#i`, a ready value for a sort, constant or literal,
-and otherwise a delayed thunk, one per term and environment.
+and otherwise a delayed thunk, one per occurrence: a term together with the universe instantiation
+(if the term has universe parameters) and the entries of the loose bound variables it mentions
+(`Occurrence`). Occurrences of a term over the same entries share one thunk whatever environment
+and binders surround them, and at whatever de Bruijn indices (terms are compared up to
+`LooseRenaming`), as the reference's instantiation leaves a term that does not mention a new
+variable untouched.
 
 ι follows `inductive_reduce_rec` (§8): when an application of a recursor receives its major
 premise, the major's constructor form is found by K-like reduction, `whnf`, the constructor
@@ -554,9 +565,75 @@ its head's type instantiated by its arguments; a λ's is found by inferring its 
 variable. Projections are typed by the rule of §7, on values: earlier fields enter the field
 types as projections of the structure, which are not computed unless needed.
 
-**Definitional equality** is the syntactic checker's (§9) on the readbacks of the two values, in
-standard or eager mode (`ConversionMode`). The application rule compares the type of an
-`eagerReduce _ _` argument in eager mode; reduction compares in standard mode.
+**Definitional equality** is conversion on values (§10.6), in standard or eager mode
+(`ConversionMode`). The application rule compares the type of an `eagerReduce _ _` argument in
+eager mode; every other comparison is in standard mode.
+
+### 10.6 Conversion on values
+
+`ValueConversion` decides definitional equality of two values for a session. It takes the steps
+of §9 in the same order, on values. A value is already what step 3 computes, a weak head normal
+form with cheap projections. Two steps look at the unreduced terms instead, the quick check on
+syntax and `Bool.true` reflection; they see them through the origins of thunks, and comparisons
+of arguments, domains and bodies are made on thunks for that reason.
+
+1. **Same terms.** Two thunks or values are equal when they stand for alpha-equivalent terms:
+   the terms with their environments substituted, as the reference's instantiation builds them,
+   compared by `SyntacticEquality` without building them and without forcing anything. A bound
+   variable stands for its entry's term, so a term over an environment, the same term under more
+   binders at other indices, and a value built from the same parts are all one term. Structural
+   hashes of the instantiated terms (`Thunk.structuralHash`, `Value.structuralHash`, consistent
+   with `Expr.structuralHash`) decide most comparisons; equal hashes are confirmed by walking both
+   sides, deciding each pair of parts once. This is the reference's quick check on syntax: when
+   it misses, the comparison goes on to forcing, proof irrelevance and δ, which can repeat work
+   at every level of a term that is equal syntactically.
+2. **Quick check** on the forced values: the same terms, or a pair proven equal before; two λs
+   or two Πs binder by binder (the domains, then both bodies at one fresh variable whose type is
+   the right domain, for as long as both bodies are binders of one kind, then the bodies); two
+   sorts by level equivalence; two literals by value.
+3. **Reflection.** When the right side's unreduced term is `Bool.true` and the left side has no
+   free variables, or in eager mode, the sides are equal if `whnf` of the left is `Bool.true`.
+4. **Proof irrelevance**, with the types of values (`typeOfValue`, `isProposition`).
+5. **Lazy δ**, a loop over pairs of values: `Nat` offsets; the `Nat` extension, when a side is
+   a `Nat` computation and neither has free variables, or in eager mode; one δ step. A δ step
+   unfolds by `unfold` (§10.3): the unfolding is glued to its value and computed at most once,
+   and nothing is normalized beyond that one step. A projection application against a side that
+   unfolds is reduced by `whnfCoreFull` first. Two applications of one definition with a
+   regular hint compare their levels and arguments, last to first, before unfolding, unless that
+   comparison failed before. Each step ends with the quick check.
+6. **Same heads**: the same constant with equivalent levels, the same variable, or projections
+   of one field, by lazy δ on their structures and then on the fields as soon as both are
+   constructor applications.
+7. **`whnfCoreFull`** on both sides; if either changes, the comparison starts over.
+8. **Remaining rules**: congruence, whose heads compare as values; η, comparing the λ with
+   `fun x => f x`, a closure over the other side `f`; structure η, comparing the constructor's
+   fields with projections of the other side, delayed; a string literal against
+   `String.ofList`; unit-like types. Otherwise the values are not equal.
+
+**Free variables.** Reflection and the `Nat` extension apply only to terms without free variables
+(the reference's `has_fvar`), unless in eager mode. A thunk judges this by its origin, without
+forcing it: a delayed term has free variables when it has a free local, or when a loose bound
+variable it mentions has an entry with free variables; a `let`-bound variable counts as free, as
+the reference's `let` variables do; a ready value, by its parts. The reference asks this of the
+unreduced left side in reflection and of the reduced sides in lazy δ, and conversion on values
+asks the thunk in the first case and the forced value in the second. So `let y := 2; P (y ^ 10)`
+does not compute in standard mode, although `y`'s value is known.
+
+**Modes.** The mode belongs to one query, and to the comparisons the query makes itself: of
+arguments, domains and bodies, of types in proof irrelevance, η and unit-like types, and of
+the sides in lazy δ. The comparisons that evaluation makes, in K-like reduction of a recursor
+(§10.2), call `isDefEq` in standard mode, also while an eager query runs. Evaluation, `whnf`
+and the types of values therefore do not depend on the mode, and no table has the mode in its
+key. The consequence: inside an eager query, a comparison nested in a reduction doesn't get
+eager `Nat` arithmetic. A K-like reduction whose major premise has a type such as
+`y ^ 10 = 1024`, with `y` a `let`-bound variable, does not happen, where the reference, whose
+eager flag holds for every comparison made during the query, performs it (§18).
+
+**Tables.** Pairs proven equal and failed comparisons of arguments are sets of unordered pairs
+owned by the session (§17), each side keyed by the term a value stands for (`SyntacticKey`:
+equal by `SyntacticEquality`, hashed by the structural hash), as the reference keys them by its
+terms. An equality proven once is found again for every value of the same terms, however they
+were built.
 
 ## 11. Declarations
 
@@ -800,35 +877,61 @@ number of processors; the verdict does not depend on it (§15.3).
 
 Memoization exists only because terms are DAGs (§2). Each memo table belongs to one computation
 and is dropped with it; its keys capture everything the memoized function reads; the function is
-deterministic, and entries are never changed.
+deterministic, and entries are never changed. Every table belongs to one thread; the threads of a
+replay share only immutable values (§15.4). No table is global, and no object is pooled.
 
-| Memoized | Owner | Why it is valid |
+**Terms.** These are shared by every computation.
+
+| Memoized | Owner and lifetime | Key | Why it is valid |
+|---|---|---|---|
+| `looseBVarRange`, `looseBVars`, `hasFreeVariables`, `hasLevelParams`, `structuralHash`, `shapeHash` | lazy fields of the node, as long as the node | — | functions of the node's own structure |
+| traversal results (§4.6) | one traversal | node and binder depth | a rewrite of a node depends only on the node and the depth |
+| alpha-equivalence | one comparison | pair of nodes | equality of two nodes depends only on the nodes |
+| equivalence up to loose renaming | one comparison | pair of nodes and binder depth | it depends only on the nodes, the depth and the loose variables of the two roots, fixed for the comparison |
+
+**The syntactic checker** (§7–9). Each table belongs to one `TypeChecker` session.
+
+| Memoized | Key | Why it is valid |
 |---|---|---|
-| derived properties of a node | the node | functions of the node's structure |
-| traversal results per (node, binder depth) | one traversal | a rewrite of a node depends only on the node and the depth |
-| alpha-equivalence per pair of nodes | one comparison | equality of two nodes depends only on the nodes |
-| inferred types, per mode | a session | inference depends on the session's environment and configuration and on the term; locals carry their types |
-| `whnfCore` and `whnf` results | a session | likewise; `let`-bound locals carry their values |
-| values of definitions and theorems, and recursor rules, instantiated at given levels | a session | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
-| proven equalities | a session | an equality, once established, holds in the session's environment |
-| failed argument comparisons in lazy delta | a session | only skips repeating a comparison that failed; the conversion continues as without it |
-| evaluated compound terms, as thunks | an evaluator | evaluation is deterministic in the term, the entries of its environment and the universe instantiation; an environment never changes its entries, and a closed term reads only the instantiation |
-| forced values | the thunk | call-by-need: the value is computed once, from an immutable origin |
-| variables and the thunks standing for them, per local | an evaluator | locals are unique within a declaration |
-| values of constants and recursor rules at given levels | an evaluator | an instance depends only on the constant, the levels and the environment |
-| `whnf` and δ-unfoldings, per value | an evaluator | both are deterministic functions of an immutable value |
-| terms of values and thunks | one readback | values and thunks are immutable, so their terms never change |
-| inferred types on values, per mode | a session on values | inference reads the term, the entries of its environment (values and types, which never change) or, for a closed term, the universe instantiation, and the session |
-| types of constants at given levels, and types of values | a session on values | they depend only on the constant and levels, or on the immutable value, and on the environment |
+| inferred types, per mode | term | inference depends on the session's environment and configuration and on the term; locals carry their types |
+| `whnfCore` and `whnf` results | term | likewise; `let`-bound locals carry their values |
+| values of definitions, theorems and recursor rules at given levels | constant and levels | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
+| proven equalities | unordered pair of terms | an equality, once established, holds in the session's environment |
+| failed argument comparisons in lazy δ | unordered pair of terms | only skips repeating a comparison that failed; the conversion continues as without it |
 
-Every table belongs to one thread; the threads of a replay share only immutable values (§15.4).
+**Values** (§10). A thunk or value belongs to the session that made it, and only that session's
+values reach it.
 
-Eager reduction (§7) is not part of any key. Every result a session computes in either mode is
-a valid reduct or a valid equality, so a memoized result is sound in both modes. Eager mode does
-not only find more equalities, though: literal arithmetic on terms with free variables answers
-some comparisons before the comparison of arguments that would prove them, as in §9 step 5.
-Which reducts a session finds can therefore depend on the mode in which a term was first
-reduced.
+| Memoized | Owner and lifetime | Key | Why it is valid |
+|---|---|---|---|
+| forced value | lazy field of the thunk | — | call-by-need: the value is computed once, by the evaluator that made the thunk, from an immutable origin |
+| free variables of a thunk | lazy field of the thunk | — | a property of the immutable origin |
+| structural hash of a thunk, of a value | lazy fields | — | a property of the immutable origin or parts |
+| hashes of instantiated terms | one hash computation | node, environment and binder depth | environments never change their entries |
+| syntactic comparisons | one comparison | pair of parts, by identity | the parts of thunks and values never change |
+| terms of values and thunks | one readback | value or thunk, by identity | values and thunks are immutable, so their terms never change |
+| thunks of compound terms | the session | occurrence (`Occurrence`) | evaluation reads only the term, the entries of its loose bound variables and the universe instantiation; entries never change |
+| variables and the thunks standing for them | the session | local | locals are unique within the declaration's supply |
+| values of constants and recursor rules at given levels | the session | constant and levels (and constructor) | an instance depends only on these and the session's environment |
+| `whnf` and δ-unfoldings | the session | value, by identity | both are deterministic functions of an immutable value |
+| inferred types, per mode | the session | occurrence | inference reads only the term, the entries of its loose bound variables (values and types), the universe instantiation and the session |
+| types of constants at given levels, and types of values | the session | constant and levels; value, by identity | they depend only on these and on the session's environment |
+| proven equalities | the session | unordered pair of terms (`SyntacticKey`) | an equality depends only on the terms and the session's environment |
+| failed argument comparisons in lazy δ | the session | unordered pair of terms (`SyntacticKey`) | only skips repeating a comparison that failed |
+
+Results that depend on the session (a value's `whnf`, unfolding and type) are kept in the
+session's tables, not in fields of values. Values are plain data that readback, error reports and
+tests also hold; a field would keep a session's result reachable wherever the value goes, while a
+table is dropped with its session. Fields hold only what their object determines by itself, and
+a thunk's forced value, which the one evaluator that made the thunk computes.
+
+Eager reduction (§7) is part of no key. In the syntactic checker it is a flag of the session,
+which holds for every comparison made while it is set, also those that reduction makes, as in the
+reference. Eager mode does not only find more equalities: literal arithmetic on terms with free
+variables answers some comparisons before the comparison of arguments that would prove them, as
+in §9 step 5, so the reducts that checker records can depend on the mode in which a term was
+first reduced. Sessions on values give the mode to one conversion query only (§10.6); evaluation,
+`whnf` and the types of values do not depend on it.
 
 ## 18. Deviations from the reference
 
@@ -840,3 +943,5 @@ reduced.
 | `pow`, `shiftLeft` on literals | refused when the second argument exceeds 32 bits | refused only when the result exceeds the size bound | accepts more |
 | Resource bounds | an error, that is a rejection | a decline | the verdict does not claim invalidity |
 | `mdata`, `let` non-dependence | kept in terms | dropped when reading | none for checking |
+| Eager reduction, on values | the flag holds for every comparison made while the type of an `eagerReduce` argument is compared, including those of K-like reduction | only the comparisons of the query itself (§10.6); reduction compares in standard mode | a K-like reduction inside an eager query does not get eager `Nat` arithmetic; reducts never depend on the mode |
+| Conversion on values | the structures of two projections enter lazy δ unreduced; a chain of binders ends at the first body that is no binder syntactically; a body that does not depend on its binder is instantiated with a placeholder | values are weak head normal forms with cheap projections, so structures enter lazy δ reduced, and a chain continues through bodies that reduce to binders; every binder is opened with a variable | the same rules apply, to the reduced terms |

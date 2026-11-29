@@ -1,63 +1,10 @@
 package scalean.kernel.typing
 
 import scala.annotation.tailrec
-import scala.util.hashing.MurmurHash3
 
 import scalean.kernel.environment.{ReducibilityHints, UnfoldingOrder}
 import scalean.kernel.term.{Expr, KnownNames, Level, LevelOrder, Literal, Name}
-import scalean.util.MemoSet
-
-/**
- * An unordered pair of terms. Its hash is symmetric and, unlike a combination such as `xor`, not
- * constant on pairs of terms with equal hashes, so tables of pairs spread evenly.
- */
-final private[typing] case class TermPair(first: Expr, second: Expr) {
-  override def equals(other: Any): Boolean = other match {
-    case that: TermPair => {
-      (first == that.first && second == that.second) || (first == that.second && second == that.first)
-    }
-    case _ => false
-  }
-
-  override def hashCode: Int = MurmurHash3.unorderedHash(List(first.hashCode, second.hashCode), MurmurHash3.setSeed)
-}
-
-/** A comparison step that decided the question, or not. */
-private[typing] enum Outcome {
-  case Equal, Different, Undecided
-
-  /** This outcome if it decides the question, otherwise `other`. */
-  def orElse(other: => Outcome): Outcome = if this == Undecided then other else this
-}
-
-private[typing] object Outcome {
-  def of(equal: Boolean): Outcome = if equal then Equal else Different
-}
-
-/** The result of lazy delta reduction: an answer, or two terms neither of which unfolds further. */
-private[typing] enum Delta {
-  case Decided(equal: Boolean)
-  case Stuck(left: Expr, right: Expr)
-}
-
-/** One step of lazy delta reduction on two terms, followed by the quick check. */
-private[typing] enum DeltaStep {
-
-  /** Neither term unfolds. */
-  case Stuck
-
-  /**
-   * The terms are equal: two applications of one definition with a regular hint and equal
-   * arguments, or the terms after unfolding.
-   */
-  case Equal
-
-  /** After unfolding, the quick check found the terms different. */
-  case Different(left: Expr, right: Expr)
-
-  /** Unfolded terms, each reduced by `whnfCore` with cheap projections, that the quick check does not decide. */
-  case Continue(left: Expr, right: Expr)
-}
+import scalean.util.{MemoSet, UnorderedPair}
 
 /**
  * Definitional equality for a `TypeChecker` session, following the reference's `is_def_eq_core`:
@@ -70,8 +17,8 @@ trait Conversion { self: TypeChecker =>
    * unequal. Both depend only on the session's environment and the terms; the second only skips
    * repeating a comparison that failed.
    */
-  private val provenEqual = MemoSet[TermPair]()
-  private val unequalArguments = MemoSet[TermPair]()
+  private val provenEqual = MemoSet[UnorderedPair[Expr]]()
+  private val unequalArguments = MemoSet[UnorderedPair[Expr]]()
 
   /**
    * In eager mode, literal arithmetic and `Bool.true` reflection also apply to terms with free
@@ -97,7 +44,7 @@ trait Conversion { self: TypeChecker =>
   def isDefEq(left: Expr, right: Expr): Boolean = {
     left == right || {
       val equal = isDefEqCore(left, right)
-      if equal then provenEqual.add(TermPair(left, right))
+      if equal then provenEqual.add(UnorderedPair(left, right))
       equal
     }
   }
@@ -127,7 +74,7 @@ trait Conversion { self: TypeChecker =>
 
   /** Alpha-equivalence, earlier proofs, and the cases decided by their shape. */
   private def quickIsDefEq(left: Expr, right: Expr): Outcome = {
-    if left == right || provenEqual.contains(TermPair(left, right)) then {
+    if left == right || provenEqual.contains(UnorderedPair(left, right)) then {
       Outcome.Equal
     } else {
       (left, right) match {
@@ -181,7 +128,7 @@ trait Conversion { self: TypeChecker =>
   // Lazy delta reduction
 
   @tailrec
-  private def lazyDelta(left: Expr, right: Expr): Delta = {
+  private def lazyDelta(left: Expr, right: Expr): Delta[Expr] = {
     natOffsets(left, right) match {
       case Outcome.Undecided => {
         natArithmetic(left, right) match {
@@ -235,8 +182,8 @@ trait Conversion { self: TypeChecker =>
    * applications of one definition with a regular hint first compare their arguments; theorems,
    * at the opaque hint, never do.
    */
-  private def deltaStep(left: Expr, right: Expr): DeltaStep = {
-    def unfolded(leftNext: Expr, rightNext: Expr): DeltaStep = quickIsDefEq(leftNext, rightNext) match {
+  private def deltaStep(left: Expr, right: Expr): DeltaStep[Expr] = {
+    def unfolded(leftNext: Expr, rightNext: Expr): DeltaStep[Expr] = quickIsDefEq(leftNext, rightNext) match {
       case Outcome.Equal => DeltaStep.Equal
       case Outcome.Different => DeltaStep.Different(leftNext, rightNext)
       case Outcome.Undecided => DeltaStep.Continue(leftNext, rightNext)
@@ -286,12 +233,12 @@ trait Conversion { self: TypeChecker =>
    */
   private def argumentsEqual(left: Expr, leftHead: DeltaHead, right: Expr, rightHead: DeltaHead): Boolean = {
     (left, right) match {
-      case (_: Expr.App, _: Expr.App) if !unequalArguments.contains(TermPair(left, right)) => {
+      case (_: Expr.App, _: Expr.App) if !unequalArguments.contains(UnorderedPair(left, right)) => {
         val equal =
           isDefEqLevels(leftHead.constant.levels, rightHead.constant.levels) &&
           left.argumentCount == right.argumentCount &&
           left.arguments.lazyZip(right.arguments).toList.reverse.forall(isDefEq)
-        if !equal then unequalArguments.add(TermPair(left, right))
+        if !equal then unequalArguments.add(UnorderedPair(left, right))
         equal
       }
       case _ => false

@@ -1,6 +1,6 @@
 package scalean.kernel.semantic
 
-import scalean.kernel.term.{BinderInfo, Expr, Level, LevelSubstitution, Literal, Local, Name}
+import scalean.kernel.term.{BinderInfo, Expr, Level, LevelSubstitution, Literal, Local, Name, StructuralHash}
 
 /**
  * A term in weak head normal form without δ-unfolding: what the reference's `whnf_core` computes
@@ -26,6 +26,33 @@ enum Value {
    */
   case Applied(head: Head, arguments: Vector[Thunk])
 
+  /**
+   * Whether the term this value stands for has free variables, as the reference's `has_fvar` finds
+   * on it: a variable at the head, or free variables in a part, each judged by its origin.
+   */
+  def hasFreeVariables: Boolean = this match {
+    case Sort(_) | Lit(_) => false
+    case Pi(_, domain, codomain, _) => domain.hasFreeVariables || codomain.hasFreeVariables
+    case Lambda(_, domain, body, _) => domain.hasFreeVariables || body.hasFreeVariables
+    case Applied(head, arguments) => head.hasFreeVariables || arguments.exists(_.hasFreeVariables)
+  }
+
+  /**
+   * The structural hash of the term this value stands for, as `Expr.structuralHash` gives it to
+   * that term: a property of the value's parts, which never change, computed at most once.
+   */
+  lazy val structuralHash: Long = this match {
+    case Sort(level) => StructuralHash.sort(level)
+    case Lit(literal) => StructuralHash.literal(literal)
+    case Pi(_, domain, codomain, _) => StructuralHash.pi(domain.structuralHash, codomain.structuralHash)
+    case Lambda(_, domain, body, _) => StructuralHash.lambda(domain.structuralHash, body.structuralHash)
+    case Applied(head, arguments) => {
+      arguments.foldLeft(head.structuralHash)((function, argument) =>
+        StructuralHash.application(function, argument.structuralHash)
+      )
+    }
+  }
+
   override def toString: String = Readback.readback(this).toString
 }
 
@@ -44,6 +71,18 @@ enum Head {
    * would keep.
    */
   case Projection(structure: Name, field: Int, struct: Thunk)
+
+  def hasFreeVariables: Boolean = this match {
+    case Free(_) => true
+    case Constant(_, _) => false
+    case Projection(_, _, struct) => struct.hasFreeVariables
+  }
+
+  def structuralHash: Long = this match {
+    case Free(variable) => StructuralHash.freeVariable(variable.local)
+    case Constant(name, levels) => StructuralHash.constant(name, levels)
+    case Projection(structure, field, struct) => StructuralHash.projection(structure, field, struct.structuralHash)
+  }
 }
 
 /**
@@ -74,6 +113,23 @@ final class Env private (val levels: LevelSubstitution, entries: Vector[Entry]) 
   }
 
   def :+(entry: Entry): Env = new Env(levels, entries :+ entry)
+
+  /**
+   * Whether `term`, with this environment substituted for its loose bound variables beyond its
+   * first `binders`, has free variables: a free variable of its own, or an occurrence of a bound
+   * variable whose entry has free variables.
+   */
+  def hasFreeVariablesIn(term: Expr, binders: Int): Boolean = {
+    term.hasFreeVariables || term.looseBVars.exists { index =>
+      index >= binders && entry(index - binders).value.hasFreeVariables
+    }
+  }
+
+  /**
+   * The structural hash of `term` with this environment substituted for its loose bound variables
+   * beyond its first `binders`: the hash of the instantiated term, found without building it.
+   */
+  def structuralHashOf(term: Expr, binders: Int): Long = InstantiationHashes().of(term, this, binders)
 }
 
 object Env {
@@ -100,6 +156,16 @@ enum Closure {
 
   /** The body of a λ or Π, in the environment it was evaluated in. */
   case Body(env: Env, term: Expr)
+
+  /** Whether the body has free variables other than its binder's. */
+  def hasFreeVariables: Boolean = this match {
+    case Body(env, term) => env.hasFreeVariablesIn(term, 1)
+  }
+
+  /** The structural hash of the body, under its binder. */
+  def structuralHash: Long = this match {
+    case Body(env, term) => env.structuralHashOf(term, 1)
+  }
 }
 
 /**
@@ -109,6 +175,19 @@ enum Closure {
  */
 final class Thunk private (val origin: Origin, compute: () => Value) {
   lazy val force: Value = compute()
+
+  /**
+   * Whether the term the thunk stands for has free variables, judged by its origin without forcing
+   * it: a `let`-bound variable counts as free, as the reference's `let` variables do. It is a
+   * property of the origin, which never changes, and so is computed at most once.
+   */
+  lazy val hasFreeVariables: Boolean = origin.hasFreeVariables
+
+  /**
+   * The structural hash of the term the thunk stands for, found from its origin without forcing it.
+   * It is a property of the origin, and so is computed at most once.
+   */
+  lazy val structuralHash: Long = origin.structuralHash
 
   override def toString: String = Readback.readback(this).toString
 }
@@ -140,4 +219,16 @@ enum Origin {
 
   /** A `let`-bound variable of the checking context: it counts as a variable, and forcing it is ζ. */
   case Defined(variable: Variable)
+
+  def hasFreeVariables: Boolean = this match {
+    case Delayed(env, term) => env.hasFreeVariablesIn(term, 0)
+    case Ready(value) => value.hasFreeVariables
+    case Defined(_) => true
+  }
+
+  def structuralHash: Long = this match {
+    case Delayed(env, term) => env.structuralHashOf(term, 0)
+    case Ready(value) => value.structuralHash
+    case Defined(variable) => StructuralHash.freeVariable(variable.local)
+  }
 }

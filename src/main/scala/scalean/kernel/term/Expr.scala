@@ -1,7 +1,7 @@
 package scalean.kernel.term
 
 import scala.annotation.tailrec
-import scala.util.hashing.MurmurHash3
+import scala.collection.immutable.BitSet
 
 /** The verdict of a top-down search on one subterm. */
 enum Search[+A] {
@@ -58,6 +58,20 @@ enum Expr {
     case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => 0
   }
 
+  /** The indices of the loose bound variables that occur in this term, counted outside it. */
+  lazy val looseBVars: BitSet = this match {
+    case BVar(index) => BitSet(index)
+    case App(function, argument) => function.looseBVars | argument.looseBVars
+    case Lambda(_, domain, body, _) => domain.looseBVars | outside(body)
+    case Pi(_, domain, body, _) => domain.looseBVars | outside(body)
+    case Let(_, tpe, value, body) => tpe.looseBVars | value.looseBVars | outside(body)
+    case Projection(_, _, struct) => struct.looseBVars
+    case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => BitSet.empty
+  }
+
+  /** The loose bound variables of a body under one binder, counted outside the binder. */
+  private def outside(body: Expr): BitSet = body.looseBVars.filter(_ > 0).map(_ - 1)
+
   lazy val hasFreeVariables: Boolean = this match {
     case FVar(_) => true
     case BVar(_) | Sort(_) | Const(_, _) | Lit(_) => false
@@ -72,31 +86,38 @@ enum Expr {
   }
 
   /**
-   * A 64-bit hash consistent with alpha-equivalence. Equality compares hashes before structure, so
-   * distinct terms with equal hashes cost a structural comparison. Along a chain of applications,
-   * each node's hash is one fixed function of the hash of the node below it, and a function
-   * iterated on b-bit values repeats after about 2^(b/2) steps: from there on, every node of the
-   * chain collides with an earlier one, and each comparison of such nodes walks the chain. With
-   * 32 bits that happens within tens of thousands of nodes; with 64 bits it lies beyond any term
-   * that fits in memory. Each half is a MurmurHash3 hash, seeded by the node kind, of the full
-   * hashes of the children.
+   * A 64-bit hash consistent with alpha-equivalence (`StructuralHash`). Equality compares hashes
+   * before structure, so distinct terms with equal hashes cost a structural comparison.
    */
   lazy val structuralHash: Long = this match {
-    case BVar(index) => hashOf(index)
-    case FVar(local) => hashOf(local.id.##)
-    case Sort(level) => hashOf(level.##)
-    case Const(name, levels) => hashOf(name.##, levels.##)
-    case Lit(literal) => hashOf(literal.##)
-    case Projection(structureName, fieldIndex, struct) => hashOf(structureName.## +: fieldIndex +: halves(struct)*)
-    case _ => hashOf(children.flatMap(halves)*)
+    case BVar(index) => StructuralHash.boundVariable(index)
+    case FVar(local) => StructuralHash.freeVariable(local)
+    case Sort(level) => StructuralHash.sort(level)
+    case Const(name, levels) => StructuralHash.constant(name, levels)
+    case App(function, argument) => StructuralHash.application(function.structuralHash, argument.structuralHash)
+    case Lambda(_, domain, body, _) => StructuralHash.lambda(domain.structuralHash, body.structuralHash)
+    case Pi(_, domain, body, _) => StructuralHash.pi(domain.structuralHash, body.structuralHash)
+    case Let(_, tpe, value, body) => StructuralHash.let(tpe.structuralHash, value.structuralHash, body.structuralHash)
+    case Lit(literal) => StructuralHash.literal(literal)
+    case Projection(structureName, fieldIndex, struct) => {
+      StructuralHash.projection(structureName, fieldIndex, struct.structuralHash)
+    }
   }
 
-  private def halves(child: Expr): List[Int] = List((child.structuralHash >>> 32).toInt, child.structuralHash.toInt)
-
-  private def hashOf(parts: Int*): Long = {
-    val high = MurmurHash3.orderedHash(parts, ordinal)
-    val low = MurmurHash3.orderedHash(parts, ~ordinal)
-    (high.toLong << 32) | Integer.toUnsignedLong(low)
+  /**
+   * A hash of the term's structure in which every bound variable counts alike, so that terms that
+   * differ only in the numbering of their bound variables hash alike (`LooseRenaming`).
+   */
+  lazy val shapeHash: Long = this match {
+    case BVar(_) => StructuralHash.boundVariable(0)
+    case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => structuralHash
+    case App(function, argument) => StructuralHash.application(function.shapeHash, argument.shapeHash)
+    case Lambda(_, domain, body, _) => StructuralHash.lambda(domain.shapeHash, body.shapeHash)
+    case Pi(_, domain, body, _) => StructuralHash.pi(domain.shapeHash, body.shapeHash)
+    case Let(_, tpe, value, body) => StructuralHash.let(tpe.shapeHash, value.shapeHash, body.shapeHash)
+    case Projection(structureName, fieldIndex, struct) => {
+      StructuralHash.projection(structureName, fieldIndex, struct.shapeHash)
+    }
   }
 
   override def hashCode: Int = java.lang.Long.hashCode(structuralHash)

@@ -19,7 +19,8 @@ import scalean.kernel.term.{BinderInfo, Expr, Level, Local, LocalSupply}
  * Generated well-typed terms over a small context. The terms combine β-redexes, `let`, glued
  * definitions, literal arithmetic, recursors (including K-like reduction and structure η),
  * quotients and projections, over a free local `x` and a `let`-bound local `y`. Every local is
- * one of `supply`, the supply sessions on these terms must open their binders with.
+ * one of `supply`, the supply sessions on these terms must open their binders with. Pairs of terms
+ * exercise definitional equality.
  */
 final class GeneratedTerms {
   val supply = LocalSupply()
@@ -51,6 +52,7 @@ final class GeneratedTerms {
     theorem("zeroRefl", equality(nat, zero, zero), refl(nat, zero)),
     inductive(Nil, 0, inductiveType("Box", prop, "Box.intro" -> pi("n", nat)(_ => arrow(const("True"), box)))),
     axiom("box", box),
+    axiom("token", const("PUnit", one)),
     Declaration.AxiomDeclaration(ConstantInfo.Axiom(ConstantVal(name("hazard"), Nil, nat), isUnsafe = true)),
     Declaration.DefinitionDeclaration(ConstantInfo.Definition(
       ConstantVal(name("looping"), Nil, nat),
@@ -210,6 +212,108 @@ final class GeneratedTerms {
     depth <- Gen.choose(0, 4)
     generated <- term(shape, depth, Vector.empty)
   } yield generated
+
+  /** Pairs for the rules that need no generated term. */
+  private val rules: Gen[(Expr, Expr)] = {
+    val proofs = Gen.oneOf(const("e"), refl(nat, zero), const("zeroRefl"))
+    val numerals = for {
+      (number, offset) <- Gen.zip(Gen.choose(0, 40), Gen.choose(0, 3))
+      left <- Gen.choose(0, number)
+      right <- Gen.oneOf(
+        (1 to offset).foldLeft(natural((number - offset).max(0)))((term, _) => succ(term)),
+        add(natural(left), natural(number - left)),
+        mul(natural(left), natural(2))
+      )
+    } yield (natural(number), right)
+    val strings = for {
+      text <- Gen.oneOf("", "a", "ab", "λ")
+      other <- Gen.oneOf(text, text + "c")
+    } yield {
+      val characters = other.codePoints().toArray.toList.map(character)
+      (string(text), const("String.ofList")(listOf(const("Char"), characters*)))
+    }
+    val binders = Gen.oneOf(
+      (lambda("a", nat)(succ), lambda("b", nat)(succ)),
+      (lambda("a", nat)(succ), lambda("a", nat)(a => add(a, natural(1)))),
+      (lambda("a", nat)(succ), lambda("a", bool)(_ => natural(1))),
+      (arrow(nat, nat), pi("n", nat)(_ => nat)),
+      (arrow(nat, nat), arrow(nat, bool)),
+      (pi("n", nat)(n => equality(nat, n, n)), pi("m", nat)(m => equality(nat, add(m, zero), m)))
+    )
+    Gen.oneOf(
+      Gen.zip(proofs, proofs),
+      numerals,
+      strings,
+      binders,
+      Gen.const((const("box"), const("Box.intro")(natural(0), const("True.intro")))),
+      Gen.const((const("token"), const("PUnit.unit", one))),
+      Gen.const((sort(Level.Max(one, Level.Zero)), type0)),
+      Gen.const((sort(Level.Max(one, one.succ)), type0)),
+      Gen.const((free.toExpr, defined.toExpr)),
+      Gen.const((defined.toExpr, natural(3))),
+      Gen.const((const("Nat.beq")(defined.toExpr, natural(3)), const("Bool.true")))
+    )
+  }
+
+  /**
+   * Pairs of well-typed terms to compare. Most are two terms of one type, generated independently
+   * and mostly unequal, or a term and a variant made from it by a rule of definitional equality (β,
+   * ζ, η, structure η, unfolding); the others are literals against successors and sums, proofs of
+   * one proposition, unit-like values, string literals against their constructor form, sorts at
+   * equivalent levels, and binders.
+   */
+  val pairs: Gen[(Expr, Expr)] = {
+    val independent = for {
+      shape <- Gen.oneOf(Shape.values.toIndexedSeq)
+      (leftDepth, rightDepth) <- Gen.zip(Gen.choose(0, 3), Gen.choose(0, 3))
+      left <- term(shape, leftDepth, Vector.empty)
+      right <- term(shape, rightDepth, Vector.empty)
+    } yield (left, right)
+    val related = for {
+      shape <- Gen.oneOf(Shape.values.toIndexedSeq)
+      depth <- Gen.choose(0, 3)
+      original <- term(shape, depth, Vector.empty)
+      variant <- variantOf(original, shape, depth)
+    } yield (original, variant)
+    Gen.frequency(3 -> independent, 4 -> related, 2 -> rules)
+  }
+
+  /** A term made from a closed `original` of `shape` by a rule of definitional equality, or by applying a function to it. */
+  private def variantOf(original: Expr, shape: Shape, depth: Int): Gen[Expr] = {
+    val bound = for {
+      boundShape <- Gen.oneOf(Shape.values.toIndexedSeq)
+      value <- term(boundShape, depth, Vector.empty)
+      redex <- Gen.oneOf(
+        Expr.App(Expr.Lambda(name("v"), typeOf(boundShape), original, BinderInfo.Default), value),
+        Expr.Let(name("v"), typeOf(boundShape), value, original)
+      )
+    } yield redex
+    val specific: Vector[Gen[Expr]] = shape match {
+      case Shape.Number => {
+        Vector(
+          Gen.const(add(original, zero)),
+          Gen.const(const("double")(original)),
+          Gen.const(add(original, original)),
+          Gen.const(succ(original))
+        )
+      }
+      case Shape.Truth => Vector(Gen.const(const("Nat.beq")(zero, zero)))
+      case Shape.Pair => {
+        Vector(
+          Gen.const(pairOf(Expr.Projection(name("Prod"), 0, original), Expr.Projection(name("Prod"), 1, original))),
+          Gen.const(const("swap")(const("swap")(original))),
+          Gen.const(const("swap")(original))
+        )
+      }
+      case Shape.Function => {
+        Vector(
+          Gen.const(Expr.Lambda(name("v"), nat, Expr.App(original, Expr.BVar(0)), BinderInfo.Default)),
+          Gen.const(lambda("n", nat)(n => const("double")(original(n))))
+        )
+      }
+    }
+    Gen.oneOf(bound +: specific).flatMap(identity)
+  }
 
   /**
    * One fault of a kind the checker reports, in a term that is well typed elsewhere: an argument

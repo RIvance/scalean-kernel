@@ -8,7 +8,7 @@ import scalean.kernel.TermSyntax.*
 import scalean.kernel.contract.{KernelConfig, KernelError}
 import scalean.kernel.environment.Environment
 import scalean.kernel.term.{Expr, Level}
-import scalean.util.Result
+import scalean.util.{Result, UnorderedPair}
 
 /** Definitional equality, observed through the admission of `Eq.refl` proofs. */
 final class ConversionSuite extends FunSuite, KernelAssertions {
@@ -91,9 +91,9 @@ final class ConversionSuite extends FunSuite, KernelAssertions {
 
   test("pairs of terms hash symmetrically, and pairs of equal terms do not all collide") {
     val (left, right) = (succ(zero), natural(7))
-    assertEquals(TermPair(left, right), TermPair(right, left))
-    assertEquals(TermPair(left, right).hashCode, TermPair(right, left).hashCode)
-    val diagonal = (0 to 63).map(value => TermPair(natural(value), natural(value)).hashCode).toSet
+    assertEquals(UnorderedPair(left, right), UnorderedPair(right, left))
+    assertEquals(UnorderedPair(left, right).hashCode, UnorderedPair(right, left).hashCode)
+    val diagonal = (0 to 63).map(value => UnorderedPair(natural(value), natural(value)).hashCode).toSet
     assertEquals(diagonal.size, 64)
   }
 }

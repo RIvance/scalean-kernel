@@ -4,7 +4,7 @@ import scala.annotation.tailrec
 
 import scalean.kernel.contract.{KernelError, ResourceLimit}
 import scalean.kernel.environment.{ConstantInfo, DefinitionSafety}
-import scalean.kernel.semantic.{Entry, Env, Head, Readback, TermScope, Value, Variable}
+import scalean.kernel.semantic.{Entry, Env, Head, Occurrence, Readback, Value, Variable}
 import scalean.kernel.term.{BinderKind, Expr, KnownNames, Level, Literal, Name}
 import scalean.util.Memo
 
@@ -17,11 +17,12 @@ import scalean.util.Memo
 trait Inference { self: Session =>
 
   /**
-   * Inferred types, one table per mode, by term and scope. Inference reads only the term, the
-   * entries of its environment (values and types, which never change) and the session.
+   * Inferred types, one table per mode, by occurrence (`Occurrence`). Inference reads only the term,
+   * the entries of its loose bound variables (values and types, which never change), the universe
+   * instantiation and the session.
    */
-  private val inferredTypes: Map[InferenceMode, Memo[(Expr, TermScope), Value]] =
-    InferenceMode.values.map(_ -> Memo[(Expr, TermScope), Value]()).toMap
+  private val inferredTypes: Map[InferenceMode, Memo[Occurrence, Value]] =
+    InferenceMode.values.map(_ -> Memo[Occurrence, Value]()).toMap
 
   /** The type of `term` in `env`, verifying that it is well typed. */
   def check(term: Expr, env: Env): Value = infer(term, env, InferenceMode.Checking)
@@ -31,7 +32,7 @@ trait Inference { self: Session =>
 
   private def infer(term: Expr, env: Env, mode: InferenceMode): Value = {
     if term.looseBVarRange > env.size then fail(KernelError.LooseBoundVariable(term))
-    inferredTypes(mode)((term, TermScope.of(term, env))) {
+    inferredTypes(mode)(Occurrence.of(term, env)) {
       term match {
         case Expr.BVar(index) => {
           env.entry(index) match {
