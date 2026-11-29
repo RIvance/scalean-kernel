@@ -25,8 +25,7 @@ final class TypeChecker(
   private[typing] val locals: LocalSupply,
   safety: DefinitionSafety,
   levelParams: List[Name]
-)(using scope: KernelScope)
-  extends Reduction, Conversion {
+)(using scope: KernelScope) extends Reduction, Conversion {
 
   /**
    * Inferred types by term, one table per mode. Inference depends only on this session's

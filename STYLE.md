@@ -499,6 +499,62 @@ object Port {
 }
 ```
 
+Put the value an operation is about first, and its context after it: the term
+before the environment it is checked in, the element before the collection it
+joins. Mathematical notation such as `infer(ρ, e)` belongs to documents only.
+
+```scala
+// Prefer
+def infer(expr: Expr, environment: Environment): Expr
+
+checker.infer(expr, environment)
+```
+
+```scala
+// Avoid
+def infer(environment: Environment, expr: Expr): Expr
+```
+
+`extends` stays on the line of the closing parenthesis of the constructor,
+also after a parameter list that spans several lines:
+
+```scala
+final class TypeChecker(
+  environment: Environment,
+  config: KernelConfig
+)(using scope: KernelScope) extends Reduction, Conversion {
+  ...
+}
+```
+
+```scala
+// Avoid
+final class TypeChecker(
+  environment: Environment,
+  config: KernelConfig
+)(using scope: KernelScope)
+  extends Reduction, Conversion {
+```
+
+If the parents do not fit on that line, `) extends` ends the line, the parents
+follow on indented continuation lines, and `{` stands on its own line, indented
+like the closing `}`. The formatter keeps parent lists as written but cannot
+express this layout, so the header is kept out of its reach:
+
+```scala
+// format: off
+final class Session(
+  environment: Environment
+) extends
+  Inference,
+  Normalization,
+  Conversion
+{
+  // format: on
+  ...
+}
+```
+
 ## 6. Pattern matching
 
 Use a single line for a short pattern and a short result:
