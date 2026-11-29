@@ -58,6 +58,16 @@ final case class ConstantVal(name: Name, levelParams: List[Name], tpe: Expr)
 final case class RecursorRule(constructor: Name, fieldCount: Int, rhs: Expr)
 
 /**
+ * What δ-reduction unfolds a constant to: its value over the constant's universe parameters, and
+ * the hints that order the unfolding in conversion.
+ */
+final case class Unfolding(levelParams: List[Name], value: Expr, hints: ReducibilityHints) {
+
+  /** The value with the universe parameters replaced by `levels`, one for each parameter. */
+  def instantiate(levels: List[Level]): Expr = value.instantiateLevelParams(LevelSubstitution.of(levelParams, levels))
+}
+
+/**
  * The constants of an environment, mirroring Lean's `ConstantInfo`. Equality compares every field;
  * terms compare by alpha-equivalence.
  */
@@ -131,6 +141,18 @@ enum ConstantInfo {
 
   /** The type with the universe parameters replaced by `levels`, one for each parameter. */
   def instantiateType(levels: List[Level]): Expr = tpe.instantiateLevelParams(LevelSubstitution.of(levelParams, levels))
+
+  /**
+   * How δ-reduction unfolds the constant. A definition unfolds at its own hints; a theorem has a
+   * value too and unfolds at the opaque hint, so that conversion unfolds it after every definition.
+   * Opaque constants and axioms never unfold; the constants of inductive types and of the quotient
+   * reduce by their own rules.
+   */
+  def unfolding: Option[Unfolding] = this match {
+    case definition: Definition => Some(Unfolding(levelParams, definition.body, definition.hints))
+    case theorem: Theorem => Some(Unfolding(levelParams, theorem.body, ReducibilityHints.Opaque))
+    case _: Axiom | _: Opaque | _: Quotient | _: Inductive | _: Constructor | _: Recursor => None
+  }
 }
 
 object ConstantInfo {

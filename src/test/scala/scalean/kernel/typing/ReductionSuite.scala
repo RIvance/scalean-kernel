@@ -10,12 +10,13 @@ import scalean.kernel.environment.Environment
 import scalean.kernel.term.{Expr, Level}
 import scalean.util.Result
 
-/** Weak head normalization: literal extensions, projections, recursors and quotients. */
+/** Weak head normalization: literal extensions, projections, recursors, quotients and δ. */
 final class ReductionSuite extends FunSuite, KernelAssertions {
   private val binaryOperations =
     List("sub", "div", "mod", "gcd", "land", "lor", "xor", "shiftLeft", "shiftRight", "pow")
   private val predicates = List("beq", "ble")
   private val (charType, stringType) = (const("Char"), const("String"))
+  private val relationType = arrow(nat, arrow(nat, prop))
 
   /**
    * The operations the extension evaluates, declared as axioms: their applications to literals
@@ -45,6 +46,20 @@ final class ReductionSuite extends FunSuite, KernelAssertions {
           )
         ),
         axiom("truths", const("And")(const("True"), const("True"))),
+        inductive(Nil, 0, inductiveType("Wrapped", prop, "Wrapped.intro" -> arrow(const("True"), const("Wrapped")))),
+        inductive(Nil, 0, inductiveType("False", prop)),
+        inductive(
+          Nil,
+          1,
+          inductiveType(
+            "Accessible",
+            pi("r", relationType)(_ => arrow(nat, prop)),
+            "Accessible.intro" -> implicitPi("r", relationType) { r =>
+              val below = (x: Expr) => pi("y", nat)(y => arrow(r(y, x), const("Accessible")(r, y)))
+              pi("x", nat)(x => pi("h", below(x))(_ => const("Accessible")(r, x)))
+            }
+          )
+        ),
         axiom("P", arrow(nat, prop)),
         axiom("Q", arrow(bool, prop)),
         axiom("p₁₀₂₄", const("P")(natural(1024))),
@@ -175,6 +190,43 @@ final class ReductionSuite extends FunSuite, KernelAssertions {
       lambda("left", truth)(left => lambda("right", truth)(_ => left))
     )
     assertEquals(whnfOf(projected(const("truths"))), Expr.Projection(name("And"), 0, const("truths")))
+  }
+
+  test("a recursor computes on a theorem, which unfolds, and on an opaque proof, which structure η takes apart") {
+    val (wrapped, truth) = (const("Wrapped"), const("Bool.true"))
+    val unwrapped = const("Wrapped.rec", one)(lambda("w", wrapped)(_ => bool), lambda("h", const("True"))(_ => truth))
+    val computation = unwrapped(const("packed"))
+    val goal = theorem("unwrapped", equality(bool, computation, truth), refl(bool, computation))
+    val packing = const("Wrapped.intro")(const("True.intro"))
+    List(theorem("packed", wrapped, packing), opaque("packed", wrapped, packing)).foreach { packed =>
+      TestKernel.add(TestKernel.admit(context, packed), goal)
+    }
+  }
+
+  test("a recursor without structure η computes on a theorem, which unfolds, but not on other proofs") {
+    // Accessibility has an index and a recursive field: only a theorem's value, a constructor
+    // application, lets its recursor reduce.
+    val never = lambda("y", nat)(_ => lambda("x", nat)(_ => const("False")))
+    val accessible = (x: Expr) => const("Accessible")(never, x)
+    // fun y (h : never y 0) => False.rec (fun _ => Accessible never y) h
+    val absurd = lambda("y", nat) { y =>
+      val conclusion = lambda("f", const("False"))(_ => accessible(y))
+      lambda("h", never(y, zero))(h => const("False.rec", Level.Zero)(conclusion, h))
+    }
+    val proof = const("Accessible.intro")(never, zero, absurd)
+    val minor = lambda("x", nat) { x =>
+      val below = pi("y", nat)(y => arrow(never(y, x), accessible(y)))
+      lambda("h", below)(_ => lambda("ih", pi("y", nat)(y => arrow(never(y, x), bool)))(_ => const("Bool.true")))
+    }
+    val motive = lambda("a", nat)(a => lambda("t", accessible(a))(_ => bool))
+    val recursion = const("Accessible.rec", one)(never, motive, minor, zero, const("accessibleZero"))
+    val goal = theorem("computed", equality(bool, recursion, const("Bool.true")), refl(bool, recursion))
+    TestKernel.add(TestKernel.admit(context, theorem("accessibleZero", accessible(zero), proof)), goal)
+    val stuck = List(opaque("accessibleZero", accessible(zero), proof), axiom("accessibleZero", accessible(zero)))
+    stuck.foreach { declaration =>
+      val error = TestKernel.rejection(TestKernel.admit(context, declaration), goal)
+      assert(clue(error).isInstanceOf[KernelError.DeclarationTypeMismatch])
+    }
   }
 
   test("quotient eliminators compute on Quot.mk") {

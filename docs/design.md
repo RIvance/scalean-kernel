@@ -260,9 +260,11 @@ enum Declaration {
 
 These mirror Lean's `ConstantInfo` and `Declaration`. Constants are equal when all their fields
 are, terms compared by alpha-equivalence and level parameters by name: the equality Lean's own
-replay of an environment uses. Reducibility hints order unfolding (`ReducibilityHints.unfoldingOrder`):
-abbreviations first, definitions with opaque hints last, the greater height first among regular
-definitions, both sides for equal hints.
+replay of an environment uses. δ-reduction unfolds definitions and theorems
+(`ConstantInfo.unfolding`): a definition at its own hints, a theorem at the opaque hint; opaque
+constants and axioms never unfold. Reducibility hints order unfolding
+(`ReducibilityHints.unfoldingOrder`): abbreviations first, opaque hints (theorems among them)
+last, the greater height first among regular definitions, both sides for equal hints.
 
 The `Environment` is a persistent map from names to constants, plus whether the quotient package
 is declared. Adding returns a successor; temporary environments (block types declared as axioms
@@ -354,7 +356,7 @@ Side conditions, as in the reference:
 
 ## 8. Reduction
 
-`whnfCore` (`whnf_core`) reduces the head without unfolding definitions:
+`whnfCore` (`whnf_core`) reduces the head without δ-unfolding:
 
 - β: a λ applied to arguments consumes as many arguments as it has leading λs;
 - ζ: a `let` substitutes its value; a `let`-bound local reduces to its value;
@@ -365,8 +367,9 @@ Side conditions, as in the reference:
 In conversion, projections are reduced cheaply: the structure is reduced with `whnfCore`, not
 `whnf`, so that `a.i ≡ b.i` can be decided by `a ≡ b` before either structure is evaluated.
 
-`whnf` repeats `whnfCore`, the `Nat` extension (§12) and the unfolding of a head definition whose
-universe arity matches. Theorems and opaque constants are never unfolded.
+`whnf` repeats `whnfCore`, the `Nat` extension (§12) and the unfolding of a head definition or
+theorem whose universe arity matches. Theorems unfold at the opaque hint, so conversion unfolds
+them after every definition; opaque constants and axioms never unfold.
 
 Recursor reduction (`inductive_reduce_rec`):
 
@@ -404,10 +407,11 @@ Recursor reduction (`inductive_reduce_rec`):
      literal by their predecessors;
    - on terms without free variables (or in eager mode), the `Nat` extension on either side;
    - one δ step: if one side unfolds and the other is a projection application that `whnfCore`
-     reduces, the projection is reduced; otherwise the side with the definition unfolds; if both
-     do, `ReducibilityHints.unfoldingOrder` decides, and two applications of the same regular
-     definition first compare their levels and arguments, last to first, unless that comparison
-     already failed. Each step ends with `whnfCore` (cheap projections) and the quick check.
+     reduces, the projection is reduced; otherwise the side that unfolds does; if both do,
+     `ReducibilityHints.unfoldingOrder` decides, and two applications of the same definition with
+     a regular hint (never a theorem) first compare their levels and arguments, last to first,
+     unless that comparison already failed. Each step ends with `whnfCore` (cheap projections) and
+     the quick check.
 6. The same constant with equivalent levels, the same local, or two projections of the same field
    whose structures are equal by lazy delta (projecting as soon as both are constructor
    applications).
@@ -617,7 +621,7 @@ deterministic, and entries are never changed.
 | alpha-equivalence per pair of nodes | one comparison | equality of two nodes depends only on the nodes |
 | inferred types, per mode | a session | inference depends on the session's environment and configuration and on the term; locals carry their types |
 | `whnfCore` and `whnf` results | a session | likewise; `let`-bound locals carry their values |
-| definition values and recursor rules instantiated at given levels | a session | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
+| values of definitions and theorems, and recursor rules, instantiated at given levels | a session | an instance depends only on the constant and the levels; sharing it keeps all unfoldings of one instance shared |
 | proven equalities | a session | an equality, once established, holds in the session's environment |
 | failed argument comparisons in lazy delta | a session | only skips repeating a comparison that failed; the conversion continues as without it |
 

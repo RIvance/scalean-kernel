@@ -46,7 +46,10 @@ private[typing] enum DeltaStep {
   /** Neither term unfolds. */
   case Stuck
 
-  /** The terms are equal: two applications of one definition with equal arguments, or after unfolding. */
+  /**
+   * The terms are equal: two applications of one definition with a regular hint and equal
+   * arguments, or the terms after unfolding.
+   */
   case Equal
 
   /** After unfolding, the quick check found the terms different. */
@@ -227,9 +230,10 @@ trait Conversion { self: TypeChecker =>
   }
 
   /**
-   * One δ step, guided by reducibility hints: unfold the side whose definition comes first, or a
-   * reducible projection application against a definition, or both sides; two applications of one
-   * regular definition first compare their arguments.
+   * One δ step, guided by reducibility hints: unfold the side whose constant comes first, or a
+   * reducible projection application against a constant that unfolds, or both sides. Two
+   * applications of one definition with a regular hint first compare their arguments; theorems,
+   * at the opaque hint, never do.
    */
   private def deltaStep(left: Expr, right: Expr): DeltaStep = {
     def unfolded(leftNext: Expr, rightNext: Expr): DeltaStep = quickIsDefEq(leftNext, rightNext) match {
@@ -257,7 +261,7 @@ trait Conversion { self: TypeChecker =>
           case UnfoldingOrder.Second => unfolded(left, unfoldCheaply(right, rightHead))
           case UnfoldingOrder.Both => {
             val sameRegular =
-              leftHead.definition.name == rightHead.definition.name &&
+              leftHead.constant.name == rightHead.constant.name &&
               leftHead.hints.isInstanceOf[ReducibilityHints.Regular]
             if sameRegular && argumentsEqual(left, leftHead, right, rightHead) then DeltaStep.Equal
             else unfolded(unfoldCheaply(left, leftHead), unfoldCheaply(right, rightHead))
@@ -267,7 +271,7 @@ trait Conversion { self: TypeChecker =>
     }
   }
 
-  private def unfoldCheaply(term: Expr, head: DefinitionHead): Expr =
+  private def unfoldCheaply(term: Expr, head: DeltaHead): Expr =
     whnfCore(unfold(term, head), ProjectionReduction.Cheap)
 
   /** A projection application that `whnfCore` reduces, reduced. */
@@ -280,7 +284,7 @@ trait Conversion { self: TypeChecker =>
    * Two applications of the same definition: their universe levels and arguments (last to first),
    * compared before unfolding, unless this comparison already failed.
    */
-  private def argumentsEqual(left: Expr, leftHead: DefinitionHead, right: Expr, rightHead: DefinitionHead): Boolean = {
+  private def argumentsEqual(left: Expr, leftHead: DeltaHead, right: Expr, rightHead: DeltaHead): Boolean = {
     (left, right) match {
       case (_: Expr.App, _: Expr.App) if !unequalArguments.contains(TermPair(left, right)) => {
         val equal =

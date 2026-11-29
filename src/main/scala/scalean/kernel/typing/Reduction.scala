@@ -3,7 +3,7 @@ package scalean.kernel.typing
 import scala.annotation.tailrec
 
 import scalean.kernel.contract.{KernelError, ResourceLimit}
-import scalean.kernel.environment.{ConstantInfo, ReducibilityHints}
+import scalean.kernel.environment.{ConstantInfo, ReducibilityHints, Unfolding}
 import scalean.kernel.quotient.Quotient
 import scalean.kernel.term.{Expr, KnownNames, LevelSubstitution, Literal, Name, Natural}
 import scalean.util.{Memo, Result}
@@ -20,8 +20,8 @@ enum ProjectionReduction {
 
 /**
  * Weak head normalization for a `TypeChecker` session: `whnfCore` reduces β, ζ, projections and ι
- * (recursors and quotients) without unfolding definitions; `whnf` adds the `Nat` extension and
- * δ-unfolding.
+ * (recursors and quotients) without unfolding constants; `whnf` adds the `Nat` extension and
+ * δ-unfolding of definitions and theorems.
  */
 trait Reduction { self: TypeChecker =>
 
@@ -35,10 +35,10 @@ trait Reduction { self: TypeChecker =>
   private val normalForms = Memo[Expr, Expr]()
 
   /**
-   * Definition values and recursor rules with their universe parameters instantiated, by constant
-   * and levels (and constructor). An instance depends only on these and on the session's
-   * environment; remembering it lets every unfolding and reduction of one instance share it
-   * instead of copying the constant's term for each.
+   * The values δ-reduction unfolds and recursor rules, with their universe parameters
+   * instantiated, by constant and levels (and constructor). An instance depends only on these and
+   * on the session's environment; remembering it lets every unfolding and reduction of one
+   * instance share it instead of copying the constant's term for each.
    */
   private val valueInstances = Memo[Expr.Const, Expr]()
   private val ruleInstances = Memo[(Expr.Const, Name), Expr]()
@@ -130,28 +130,21 @@ trait Reduction { self: TypeChecker =>
 
   // δ
 
-  /** The definition at the head of `term`, when its universe arity matches. */
-  private[typing] def deltaHead(term: Expr): Option[DefinitionHead] = {
-    term.headConstant.flatMap { head =>
-      environment.find(head.name).collect {
-        case definition: ConstantInfo.Definition if definition.levelParams.length == head.levels.length => {
-          DefinitionHead(head, definition)
-        }
-      }
-    }
+  /** The constant at the head of `term`, when it unfolds (`ConstantInfo.unfolding`) and its universe arity matches. */
+  private[typing] def deltaHead(term: Expr): Option[DeltaHead] = {
+    for {
+      head <- term.headConstant
+      unfolding <- environment.find(head.name).flatMap(_.unfolding)
+      if unfolding.levelParams.length == head.levels.length
+    } yield DeltaHead(head, unfolding)
   }
 
   /*
-   * c.{ℓ⃗} a⃗ ⇝ v[u⃗ := ℓ⃗] a⃗    where c is a definition with parameters u⃗ and value v
+   * c.{ℓ⃗} a⃗ ⇝ v[u⃗ := ℓ⃗] a⃗    where c is a definition or theorem with parameters u⃗ and value v
    */
-  private[typing] def unfold(term: Expr, head: DefinitionHead): Expr = {
-    val body = valueInstances(head.constant) {
-      head.definition.body.instantiateLevelParams(LevelSubstitution.of(
-        head.definition.levelParams,
-        head.constant.levels
-      ))
-    }
-    Expr.applications(body, term.arguments)
+  private[typing] def unfold(term: Expr, head: DeltaHead): Expr = {
+    val value = valueInstances(head.constant)(head.unfolding.instantiate(head.constant.levels))
+    Expr.applications(value, term.arguments)
   }
 
   // Projections
@@ -314,7 +307,7 @@ trait Reduction { self: TypeChecker =>
   }
 }
 
-/** A definition at the head of a term, with the universe levels the head gives it. */
-final private[typing] case class DefinitionHead(constant: Expr.Const, definition: ConstantInfo.Definition) {
-  def hints: ReducibilityHints = definition.hints
+/** A constant that unfolds at the head of a term, with the universe levels the head gives it. */
+final private[typing] case class DeltaHead(constant: Expr.Const, unfolding: Unfolding) {
+  def hints: ReducibilityHints = unfolding.hints
 }

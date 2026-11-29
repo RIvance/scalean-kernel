@@ -84,6 +84,11 @@ object TermSyntax {
     Declaration.TheoremDeclaration(ConstantInfo.Theorem(constant, value, List(name(dotted))))
   }
 
+  def opaque(dotted: String, tpe: Expr, value: Expr, levelParams: String*): Declaration = {
+    val constant = ConstantVal(name(dotted), levelParams.map(name).toList, tpe)
+    Declaration.OpaqueDeclaration(ConstantInfo.Opaque(constant, value, isUnsafe = false, List(name(dotted))))
+  }
+
   def inductiveType(dotted: String, tpe: Expr, constructors: (String, Expr)*): InductiveType = {
     InductiveType(
       name(dotted),
