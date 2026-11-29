@@ -71,7 +71,7 @@ final class EvaluationSuite extends FunSuite {
 
   /** The term `whnf` gives, read back. */
   private def normal(term: Expr)(using Location): Expr = {
-    evaluated(evaluator => Readback.readback(evaluator.whnf(evaluator.evaluate(term, Env.empty))))
+    evaluated(evaluator => Readback.readback(evaluator.evaluate(term, Env.empty).whnf))
   }
 
   test("β substitutes the argument in the body, whose own binders stay unevaluated") {
@@ -105,15 +105,15 @@ final class EvaluationSuite extends FunSuite {
     evaluated { evaluator =>
       val application = evaluator.evaluate(const("double")(const("f")(zero)), Env.empty)
       assertEquals(Readback.readback(application), const("double")(const("f")(zero)))
-      val unfolded = evaluator.unfold(application).getOrElse(fail("double unfolds"))
+      val unfolded = application.unfolding.getOrElse(fail("double unfolds"))
       assertEquals(Readback.readback(unfolded), add(const("f")(zero), const("f")(zero)))
-      assert(evaluator.unfold(application).exists(_ eq unfolded))
+      assert(application.unfolding.exists(_ eq unfolded))
     }
   }
 
   test("theorems unfold, and opaque constants and axioms do not") {
     evaluated { evaluator =>
-      def unfolds(name: String): Boolean = evaluator.unfold(evaluator.evaluate(const(name), Env.empty)).isDefined
+      def unfolds(name: String): Boolean = evaluator.evaluate(const(name), Env.empty).unfolding.isDefined
       assertEquals(List("zeroRefl", "hidden", "f").map(unfolds), List(true, false, false))
     }
   }
@@ -171,7 +171,7 @@ final class EvaluationSuite extends FunSuite {
     assertEquals(normal(succ(natural(41))), natural(42))
     assertEquals(core(add(natural(2), natural(3))), add(natural(2), natural(3)))
     val huge = const("Nat.pow")(natural(2), natural(BigInt(10).pow(18)))
-    TestSession.run(context)(evaluator => evaluator.whnf(evaluator.evaluate(huge, Env.empty))) match {
+    TestSession.run(context)(evaluator => evaluator.evaluate(huge, Env.empty).whnf) match {
       case Result.Err(error) => assert(error.isResourceLimit, clue(error))
       case Result.Ok(value) => fail(s"$huge reduced to $value")
     }
@@ -206,23 +206,22 @@ final class EvaluationSuite extends FunSuite {
   }
 
   test("environments bind de Bruijn indices from the innermost, and typed entries stand for their value") {
-    val literal = Thunk.ready(Value.Lit(Literal.NatValue(Natural.zero)))
-    val env = Env.empty :+ Entry.Untyped(literal) :+ Entry.Typed(
-      Thunk.ready(Value.Sort(Level.Zero)),
-      Thunk.ready(
-        Value.Sort(one)
-      )
-    )
     evaluated { evaluator =>
+      import evaluator.given
+      val literal = Thunk.ready(Value.Lit(Literal.NatValue(Natural.zero)))
+      val env = Env.empty :+ Entry.Untyped(literal) :+ Entry.Typed(
+        Thunk.ready(Value.Sort(Level.Zero)),
+        Thunk.ready(Value.Sort(one))
+      )
       assertEquals(Readback.readback(evaluator.evaluate(Expr.BVar(0), env)), prop)
       assertEquals(Readback.readback(evaluator.evaluate(Expr.BVar(1), env)), natural(0))
+      intercept[IllegalStateException](env.entry(2))
     }
-    intercept[IllegalStateException](env.entry(2))
   }
 
   test("evaluation failures leave through the kernel scope") {
     val result = TestSession.run(context, config = KernelConfig.of(1).get) { evaluator =>
-      evaluator.whnf(evaluator.evaluate(add(natural(200), natural(200)), Env.empty))
+      evaluator.evaluate(add(natural(200), natural(200)), Env.empty).whnf
     }
     assert(result match {
       case Result.Err(KernelError.ResourceLimitExceeded(_)) => true

@@ -5,7 +5,7 @@ import scalean.kernel.environment.{DefinitionSafety, Environment}
 import scalean.kernel.term.{LocalSupply, Name}
 import scalean.util.Result
 
-/** Sessions on values for tests, alone or beside a syntactic checker of the same declaration. */
+/** Sessions on values for tests. */
 object TestSession {
 
   /**
@@ -21,18 +21,5 @@ object TestSession {
     safety: DefinitionSafety = DefinitionSafety.Safe
   )(operation: Session => T): Result[T, KernelError] = {
     KernelScope.run(operation(Session(environment, config, locals, safety, levelParams)))
-  }
-
-  /** `operation` on a session and a syntactic checker for the same declaration, within one kernel scope. */
-  def beside[T](
-    environment: Environment,
-    locals: LocalSupply = LocalSupply(),
-    levelParams: List[Name] = Nil,
-    config: KernelConfig = KernelConfig.default
-  )(operation: (Session, TypeChecker) => T): Result[T, KernelError] = {
-    KernelScope.run {
-      val session = Session(environment, config, locals, DefinitionSafety.Safe, levelParams)
-      operation(session, TypeChecker(environment, config, locals, DefinitionSafety.Safe, levelParams))
-    }
   }
 }

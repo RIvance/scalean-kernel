@@ -141,7 +141,7 @@ trait ValueConversion { self: Session =>
       case Some(opened) => {
         if !isDefEq(opened.leftDomain, opened.rightDomain, mode) then false
         else {
-          val variable = reference(freshVariable(opened.name, opened.rightDomain, opened.info).local)
+          val variable = referenceTo(freshVariable(opened.name, opened.rightDomain, opened.info))
           bindersEqual(delayInstance(opened.leftBody, variable), delayInstance(opened.rightBody, variable), mode)
         }
       }
@@ -156,14 +156,14 @@ trait ValueConversion { self: Session =>
   private def reflected(left: Thunk, right: Thunk, mode: ConversionMode): Boolean = {
     standsForConstant(right, KnownNames.boolTrue) &&
     (mode == ConversionMode.Eager || !left.hasFreeVariables) &&
-    isConstant(whnf(left.force), KnownNames.boolTrue)
+    isConstant(left.force.whnf, KnownNames.boolTrue)
   }
 
   /** Whether the term a thunk stands for is the constant `name`, unreduced. */
   private def standsForConstant(thunk: Thunk, name: Name): Boolean = thunk.origin match {
     case Origin.Ready(value) => isConstant(value, name)
     case Origin.Delayed(_, term) => term.isConstantOf(name)
-    case Origin.Defined(_) => false
+    case Origin.Defined(_, _) => false
   }
 
   private def isConstant(value: Value, name: Name): Boolean = value match {
@@ -177,9 +177,9 @@ trait ValueConversion { self: Session =>
    * Γ ⊢ p ≡ q
    */
   private def proofIrrelevance(left: Value, right: Value, mode: ConversionMode): Outcome = {
-    val leftType = typeOfValue(left)
+    val leftType = left.tpe
     if isProposition(leftType) then {
-      Outcome.of(isDefEq(Thunk.ready(leftType), Thunk.ready(typeOfValue(right)), mode))
+      Outcome.of(isDefEq(Thunk.ready(leftType), Thunk.ready(right.tpe), mode))
     } else {
       Outcome.Undecided
     }
@@ -251,7 +251,7 @@ trait ValueConversion { self: Session =>
   }
 
   private def unfolding(value: Value): Value = {
-    unfold(value).getOrElse(throw IllegalStateException(s"$value has no unfolding"))
+    value.unfolding.getOrElse(throw IllegalStateException(s"$value has no unfolding"))
   }
 
   /**
@@ -414,7 +414,7 @@ trait ValueConversion { self: Session =>
    */
   private def etaEqual(lambda: Value, other: Value, mode: ConversionMode): Boolean = (lambda, other) match {
     case (_: Value.Lambda, _) if !other.isInstanceOf[Value.Lambda] => {
-      whnf(typeOfValue(other)) match {
+      other.tpe.whnf match {
         case Value.Pi(name, domain, _, info) => {
           val body = Closure.Body(Env.empty :+ Entry.Untyped(Thunk.ready(other)), appliedToBinder)
           isDefEq(Thunk.ready(lambda), Thunk.ready(Value.Lambda(name, domain, body, info)), mode)
@@ -435,7 +435,7 @@ trait ValueConversion { self: Session =>
       environment.constructor(name).exists { constructor =>
         arguments.size == constructor.parameterCount + constructor.fieldCount &&
         environment.isStructureLike(constructor.inductive) &&
-        isDefEq(Thunk.ready(typeOfValue(value)), Thunk.ready(typeOfValue(constructed)), mode) &&
+        isDefEq(Thunk.ready(value.tpe), Thunk.ready(constructed.tpe), mode) &&
         (0 until constructor.fieldCount).forall { field =>
           val projected = delayProjection(Thunk.ready(value), constructor.inductive, field)
           isDefEq(projected, arguments(constructor.parameterCount + field), mode)
@@ -449,7 +449,7 @@ trait ValueConversion { self: Session =>
   private def stringLiteralEqual(literal: Value, other: Value, mode: ConversionMode): Outcome = (literal, other) match {
     case (Value.Lit(string: Literal.StringValue), Value.Applied(Head.Constant(name, _), Vector(_)))
     if name == KnownNames.stringOfList => {
-      val constructed = whnf(evaluate(string.constructorForm, Env.empty))
+      val constructed = evaluate(string.constructorForm, Env.empty).whnf
       Outcome.of(isDefEqCore(Thunk.ready(constructed), Thunk.ready(other), mode))
     }
     case _ => Outcome.Undecided
@@ -457,7 +457,7 @@ trait ValueConversion { self: Session =>
 
   /** Values of a structure type whose constructor has no fields are equal when their types are. */
   private def unitLikeEqual(left: Value, right: Value, mode: ConversionMode): Boolean = {
-    val leftType = whnf(typeOfValue(left))
+    val leftType = left.tpe.whnf
     val fieldless = leftType match {
       case Value.Applied(Head.Constant(name, _), _) if environment.isStructureLike(name) => {
         environment.inductive(name).flatMap(_.constructors.headOption).flatMap(environment.constructor).exists {
@@ -466,6 +466,6 @@ trait ValueConversion { self: Session =>
       }
       case _ => false
     }
-    fieldless && isDefEqCore(Thunk.ready(leftType), Thunk.ready(typeOfValue(right)), mode)
+    fieldless && isDefEqCore(Thunk.ready(leftType), Thunk.ready(right.tpe), mode)
   }
 }

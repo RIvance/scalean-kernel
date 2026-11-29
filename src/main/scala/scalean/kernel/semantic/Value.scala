@@ -4,19 +4,26 @@ import scalean.kernel.term.{BinderInfo, Expr, Level, LevelSubstitution, Literal,
 
 /**
  * A term in weak head normal form without δ-unfolding: what the reference's `whnf_core` computes
- * with cheap projections. Values belong to the evaluator that made them; their parts that are not
- * yet needed stay suspended as thunks and closures.
+ * with cheap projections. Its parts that are not yet needed stay suspended as thunks and closures.
+ *
+ * A value belongs to the session that made it (`session`), outside its pattern fields: its
+ * constants mean what they mean in that session's environment, which never changes. Its weak head
+ * normal form, δ-unfolding and type are therefore properties of the value, and each is computed at
+ * most once, when first asked for.
  */
 enum Value {
 
+  /** The session that made the value. */
+  def session: Evaluator
+
   /** A sort, its level instantiated. */
-  case Sort(level: Level)
+  case Sort(level: Level)(using val session: Evaluator)
 
-  case Pi(name: Name, domain: Thunk, codomain: Closure, info: BinderInfo)
+  case Pi(name: Name, domain: Thunk, codomain: Closure, info: BinderInfo)(using val session: Evaluator)
 
-  case Lambda(name: Name, domain: Thunk, body: Closure, info: BinderInfo)
+  case Lambda(name: Name, domain: Thunk, body: Closure, info: BinderInfo)(using val session: Evaluator)
 
-  case Lit(literal: Literal)
+  case Lit(literal: Literal)(using val session: Evaluator)
 
   /**
    * A head applied to arguments, none or more. It is neutral when the head is a variable, a stuck
@@ -24,7 +31,16 @@ enum Value {
    * type, an eliminator on a neutral major premise); canonical when the head is a constructor; and
    * glued when the head is a definition or theorem, whose unfolding is computed only on demand.
    */
-  case Applied(head: Head, arguments: Vector[Thunk])
+  case Applied(head: Head, arguments: Vector[Thunk])(using val session: Evaluator)
+
+  /** The weak head normal form: `whnfCoreFull`, then the `Nat` extension or δ, repeatedly. */
+  lazy val whnf: Value = session.computeWhnf(this)
+
+  /** The δ-unfolding of a constant application whose head unfolds at the levels it is given. */
+  lazy val unfolding: Option[Value] = session.computeUnfolding(this)
+
+  /** The type of the term this value stands for, as the reference's `infer_type` gives it. */
+  lazy val tpe: Value = session.computeType(this)
 
   /**
    * Whether the term this value stands for has free variables, as the reference's `has_fvar` finds
@@ -93,8 +109,7 @@ enum Head {
 
 /**
  * A local of the checking context as a value: its type and, for a `let`, its definition, both
- * evaluated on demand. Variables are equal iff their locals are; one evaluator makes one variable
- * per local.
+ * evaluated on demand. Variables are equal iff their locals are.
  */
 final class Variable private[semantic] (val local: Local, val tpe: Thunk, val definition: Option[Thunk]) {
   override def equals(other: Any): Boolean = other match {
@@ -178,12 +193,23 @@ enum Closure {
 }
 
 /**
- * A value, or what it is computed from. Forcing is call-by-need: the value is computed once, when
- * first asked for. The origin stays available, so that readback and comparisons can use the term
- * a thunk stands for without forcing it.
+ * A value, or what it is computed from, made by one session (`session`). Forcing is call-by-need:
+ * the value is computed once, when first asked for. The origin stays available, so that readback
+ * and comparisons can use the term a thunk stands for without forcing it. Its value and its types
+ * are properties of the origin in the session's environment, and each is computed at most once.
  */
-final class Thunk private (val origin: Origin, compute: () => Value) {
-  lazy val force: Value = compute()
+final class Thunk private (val origin: Origin, val session: Evaluator) {
+  lazy val force: Value = origin match {
+    case Origin.Delayed(env, term) => session.computeValue(term, env)
+    case Origin.Ready(value) => value
+    case Origin.Defined(_, definition) => definition.force
+  }
+
+  /** The type of the term the thunk stands for, found without forcing it. */
+  lazy val tpe: Value = session.computeType(origin)
+
+  /** The type of the term the thunk stands for, once inference has verified that the term is well typed. */
+  lazy val checked: Value = session.computeCheckedType(origin)
 
   /**
    * Whether the term the thunk stands for has free variables, judged by its origin without forcing
@@ -209,17 +235,17 @@ final class Thunk private (val origin: Origin, compute: () => Value) {
 
 object Thunk {
 
-  /** A value that needs no computation. */
-  def ready(value: Value): Thunk = new Thunk(Origin.Ready(value), () => value)
+  /** A value that needs no computation, in the session of the value. */
+  def ready(value: Value): Thunk = new Thunk(Origin.Ready(value), value.session)
 
-  /** A term in an environment, evaluated by `evaluate` when forced. */
-  private[semantic] def delayed(term: Expr, env: Env)(evaluate: => Value): Thunk = {
-    new Thunk(Origin.Delayed(env, term), () => evaluate)
+  /** A term in an environment, evaluated by `session` when forced. */
+  private[semantic] def delayed(term: Expr, env: Env)(using session: Evaluator): Thunk = {
+    new Thunk(Origin.Delayed(env, term), session)
   }
 
   /** A `let`-bound variable: forcing it is ζ-reduction to its definition. */
   private[semantic] def defined(variable: Variable, definition: Thunk): Thunk = {
-    new Thunk(Origin.Defined(variable), () => definition.force)
+    new Thunk(Origin.Defined(variable, definition), definition.session)
   }
 }
 
@@ -232,18 +258,21 @@ enum Origin {
   /** A value that needed no computation. */
   case Ready(value: Value)
 
-  /** A `let`-bound variable of the checking context: it counts as a variable, and forcing it is ζ. */
-  case Defined(variable: Variable)
+  /**
+   * A `let`-bound variable of the checking context, with its definition: it counts as a variable,
+   * and forcing it is ζ.
+   */
+  case Defined(variable: Variable, definition: Thunk)
 
   def hasFreeVariables: Boolean = this match {
     case Delayed(env, term) => env.hasFreeVariablesIn(term, 0)
     case Ready(value) => value.hasFreeVariables
-    case Defined(_) => true
+    case Defined(_, _) => true
   }
 
   def structuralHash: Long = this match {
     case Delayed(env, term) => env.structuralHashOf(term, 0)
     case Ready(value) => value.structuralHash
-    case Defined(variable) => StructuralHash.freeVariable(variable.local)
+    case Defined(variable, _) => StructuralHash.freeVariable(variable.local)
   }
 }

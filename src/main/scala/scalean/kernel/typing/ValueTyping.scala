@@ -2,52 +2,42 @@ package scalean.kernel.typing
 
 import scalean.kernel.contract.{KernelError, ProjectionError}
 import scalean.kernel.environment.ConstantInfo
-import scalean.kernel.semantic.{Closure, Entry, Env, Head, Origin, Readback, Thunk, Value, Variable}
+import scalean.kernel.semantic.{Closure, Entry, Env, Head, Readback, Thunk, Value, Variable}
 import scalean.kernel.term.{Expr, Level, LevelSubstitution, Name}
-import scalean.util.{IdentityKey, Memo}
+import scalean.util.Memo
 
 /**
  * The types of values, for a `Session`: the type the reference's `infer_type` gives the term a
- * value stands for. A thunk's type is found from its origin, without forcing it.
+ * value stands for, which the value keeps (`Value.tpe`). A thunk's type is found from its origin,
+ * without forcing it (`Thunk.tpe`).
  */
 trait ValueTyping { self: Session =>
 
   /**
-   * The types of constants at given levels, by constant and levels, and the types of values, by
-   * value. Both depend only on these and on the session's environment; values are immutable.
+   * The types of constants at given levels, by constant and levels. A type depends only on these
+   * and on the session's environment; no object stands for a constant at given levels.
    */
   private val constantTypes = Memo[(Name, List[Level]), Value]()
-  private val valueTypes = Memo[IdentityKey[Value], Value]()
-
-  /** The type of a well-typed thunk, without forcing it. */
-  def typeOf(value: Thunk): Value = value.origin match {
-    case Origin.Delayed(env, term) => inferType(term, env)
-    case Origin.Ready(ready) => typeOfValue(ready)
-    case Origin.Defined(variable) => variable.tpe.force
-  }
 
   /*
    * typeOf(Sort ℓ) = Sort (succ ℓ)              typeOf((x : A) → B) = Sort (imax ℓ₁ ℓ₂)
    * typeOf(fun x : A => b) = (x : A) → B        typeOf(h a⃗) = the type of h instantiated by a⃗
    */
-  /** The type of a well-typed value. */
-  def typeOfValue(value: Value): Value = valueTypes(IdentityKey(value)) {
-    value match {
-      case Value.Sort(level) => Value.Sort(level.succ)
-      case Value.Lit(literal) => Value.Applied(Head.Constant(literal.typeName, Nil), Vector.empty)
-      case Value.Pi(name, domain, codomain, info) => {
-        val variable = freshVariable(name, domain, info)
-        val bodyLevel = sortOf(instance(codomain, reference(variable.local))).level
-        Value.Sort(Level.imax(ensureSort(typeOf(domain)).level, bodyLevel))
-      }
-      case Value.Lambda(name, domain, Closure.Body(env, body), info) => {
-        val variable = freshVariable(name, domain, info)
-        piOver(Vector(variable), inferType(body, env :+ Entry.Typed(reference(variable.local), domain)))
-      }
-      case Value.Applied(head, arguments) => {
-        arguments.foldLeft(typeOfHead(head)) { (functionType, argument) =>
-          instance(ensurePi(functionType).codomain, argument)
-        }
+  private[kernel] def computeType(value: Value): Value = value match {
+    case Value.Sort(level) => Value.Sort(level.succ)
+    case Value.Lit(literal) => Value.Applied(Head.Constant(literal.typeName, Nil), Vector.empty)
+    case Value.Pi(name, domain, codomain, info) => {
+      val variable = freshVariable(name, domain, info)
+      val bodyLevel = sortOf(instance(codomain, referenceTo(variable))).level
+      Value.Sort(Level.imax(ensureSort(domain.tpe).level, bodyLevel))
+    }
+    case Value.Lambda(name, domain, Closure.Body(env, body), info) => {
+      val variable = freshVariable(name, domain, info)
+      piOver(Vector(variable), inferType(body, env :+ Entry.Typed(referenceTo(variable), domain)))
+    }
+    case Value.Applied(head, arguments) => {
+      arguments.foldLeft(typeOfHead(head)) { (functionType, argument) =>
+        instance(ensurePi(functionType).codomain, argument)
       }
     }
   }
@@ -60,7 +50,7 @@ trait ValueTyping { self: Session =>
     case Head.Projection(structure, field, struct) => {
       projectionType(
         struct,
-        typeOf(struct),
+        struct.tpe,
         structure,
         field
       )(Expr.Projection(structure, field, Readback.readback(struct)))
@@ -73,7 +63,7 @@ trait ValueTyping { self: Session =>
   }
 
   /** The sort of a value that is a type. */
-  def sortOf(tpe: Value): Value.Sort = ensureSort(typeOfValue(tpe))
+  def sortOf(tpe: Value): Value.Sort = ensureSort(tpe.tpe)
 
   /** Whether a type is a proposition: its sort is always `Prop`. */
   def isProposition(tpe: Value): Boolean = sortOf(tpe).level.isAlwaysZero
@@ -82,7 +72,7 @@ trait ValueTyping { self: Session =>
   def ensureSort(value: Value): Value.Sort = value match {
     case sort: Value.Sort => sort
     case _ => {
-      whnf(value) match {
+      value.whnf match {
         case sort: Value.Sort => sort
         case _ => fail(KernelError.SortExpected(Readback.readback(value)))
       }
@@ -93,7 +83,7 @@ trait ValueTyping { self: Session =>
   def ensurePi(value: Value): Value.Pi = value match {
     case pi: Value.Pi => pi
     case _ => {
-      whnf(value) match {
+      value.whnf match {
         case pi: Value.Pi => pi
         case _ => fail(KernelError.FunctionExpected(Readback.readback(value)))
       }
@@ -127,7 +117,7 @@ trait ValueTyping { self: Session =>
     projection: => Expr
   ): Value = {
     def invalid(reason: ProjectionError): Nothing = fail(KernelError.InvalidProjection(projection, reason))
-    val structureType = whnf(structType)
+    val structureType = structType.whnf
     def notAStructure: Nothing = invalid(ProjectionError.NotAStructure(Readback.readback(structureType)))
     val (structure, levels, arguments) = structureType match {
       case Value.Applied(Head.Constant(name, levels), arguments) => (name, levels, arguments)
@@ -140,13 +130,13 @@ trait ValueTyping { self: Session =>
       case _ => notAStructure
     }
     val constructor = environment.find(constructorName).getOrElse(fail(KernelError.UnknownConstant(constructorName)))
-    def domainAndCodomain(tpe: Value): (Thunk, Closure) = whnf(tpe) match {
+    def domainAndCodomain(tpe: Value): (Thunk, Closure) = tpe.whnf match {
       case Value.Pi(_, domain, codomain, _) => (domain, codomain)
       case _ => invalid(ProjectionError.FieldIndexOutOfRange(fieldIndex))
     }
     val afterParameters = arguments.take(inductive.parameterCount).foldLeft(constantType(constructor, levels)) {
       (tpe, parameter) =>
-        whnf(tpe) match {
+        tpe.whnf match {
           case Value.Pi(_, _, codomain, _) => instance(codomain, parameter)
           case _ => invalid(ProjectionError.IllFormedConstructor(constructorName))
         }

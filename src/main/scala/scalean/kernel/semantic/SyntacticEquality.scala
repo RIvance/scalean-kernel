@@ -152,7 +152,7 @@ object SyntacticEquality {
         thunk.origin match {
           case Origin.Delayed(env, term) => exposeTerm(term, env, 0)
           case Origin.Ready(value) => expose(View.of(value))
-          case Origin.Defined(variable) => Node.Free(variable.local)
+          case Origin.Defined(variable, _) => Node.Free(variable.local)
         }
       }
       case View.Term(term, env, binders) => exposeTerm(term, env, binders)

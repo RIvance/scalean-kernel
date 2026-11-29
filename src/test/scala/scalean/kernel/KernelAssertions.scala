@@ -7,7 +7,7 @@ import scalean.kernel.TermSyntax.*
 import scalean.kernel.contract.{Admission, KernelConfig, KernelError, KernelScope}
 import scalean.kernel.environment.{DefinitionSafety, Environment}
 import scalean.kernel.term.{Expr, Level, LocalSupply}
-import scalean.kernel.typing.TypeChecker
+import scalean.kernel.typing.{Session, SyntacticView}
 import scalean.util.Result
 
 /**
@@ -42,9 +42,12 @@ trait KernelAssertions { self: FunSuite =>
     }
   }
 
-  /** The outcome of an operation of a session on the context. */
-  def inSession[T](operation: TypeChecker => T, config: KernelConfig = KernelConfig.default): Result[T, KernelError] = {
-    KernelScope.run(operation(TypeChecker(context, config, LocalSupply(), DefinitionSafety.Safe, Nil)))
+  /** The outcome of an operation on terms of a session on the context. */
+  def inSession[T](
+    operation: SyntacticView => T,
+    config: KernelConfig = KernelConfig.default
+  ): Result[T, KernelError] = {
+    KernelScope.run(operation(SyntacticView(Session(context, config, LocalSupply(), DefinitionSafety.Safe, Nil))))
   }
 
   def whnfOf(term: Expr)(using Location): Expr = inSession(_.whnf(term)) match {

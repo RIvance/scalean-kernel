@@ -104,6 +104,7 @@ final class ValueConversionSuite extends FunSuite {
       case Result.Ok(_) => false
     })
     val compared = TestSession.run(context) { session =>
+      import session.given
       val env = environment(session)
       // The same recursor application as a term over an environment, and as a value built from its parts.
       val parts = Vector(motive, zero, step, major).map(session.delay(_, env))

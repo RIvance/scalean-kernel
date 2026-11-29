@@ -6,19 +6,26 @@ import scalean.kernel.contract.{KernelConfig, KernelError, KernelScope, Resource
 import scalean.kernel.environment.{ConstantInfo, Environment}
 import scalean.kernel.quotient.{Quotient, QuotientElimination}
 import scalean.kernel.term.{
-  BinderInfo, Expr, KnownNames, Level, LevelSubstitution, Literal, Local, LocalId, LocalSupply, Name, Natural
+  BinderInfo, Expr, KnownNames, Level, LevelSubstitution, Literal, Local, LocalSupply, Name, Natural
 }
-import scalean.util.{IdentityKey, Memo, Result}
+import scalean.util.{Memo, Result}
 
 /**
- * The typing judgements evaluation relies on, which the checking session it belongs to provides.
- * K-like reduction compares the type of a major premise with that of a constructor application, and
- * structure η reads the structure off the type of a major premise.
+ * The typing judgements of the session that evaluation and values rely on. Values and thunks keep
+ * the types computed here (`Value.tpe`, `Thunk.tpe`, `Thunk.checked`); K-like reduction compares
+ * the type of a major premise with that of a constructor application, and structure η reads the
+ * structure off the type of a major premise.
  */
 trait Judgements {
 
-  /** The type of a well-typed value; a thunk's type is found without forcing it. */
-  def typeOf(value: Thunk): Value
+  /** The type of a well-typed value, which `Value.tpe` keeps. */
+  private[kernel] def computeType(value: Value): Value
+
+  /** The type of the term a thunk stands for, found without forcing it, which `Thunk.tpe` keeps. */
+  private[kernel] def computeType(origin: Origin): Value
+
+  /** The type of the term a thunk stands for, verifying it, which `Thunk.checked` keeps. */
+  private[kernel] def computeCheckedType(origin: Origin): Value
 
   /** Definitional equality of two well-typed values. */
   def isDefEq(left: Value, right: Value): Boolean
@@ -27,7 +34,8 @@ trait Judgements {
 /**
  * Evaluation of terms into values, and weak head normalization of values, for one checking session:
  * an environment, the configuration, the locals of the declaration, and the session's typing
- * judgements.
+ * judgements. Every value and thunk it makes belongs to it (`Value.session`, `Thunk.session`) and
+ * keeps what is computed from it here.
  *
  * Evaluation is `whnf_core` with cheap projections: β by environment extension, ζ, ι on recursors
  * and quotients (with `whnf` of the major premise), and projections of constructor applications.
@@ -42,6 +50,9 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   using scope: KernelScope
 ) extends Judgements {
 
+  /** The session of every value and thunk made here. */
+  private[kernel] given Evaluator = this
+
   /**
    * The thunk of each compound term evaluated, by occurrence (`Occurrence`): evaluation reads only
    * the term, the entries of its loose bound variables and the universe instantiation. Occurrences
@@ -50,23 +61,13 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    */
   private val delayed = Memo[Occurrence, Thunk]()
 
-  /** One variable, and one thunk standing for it, per local; locals are unique within a declaration. */
-  private val variables = Memo[LocalId, Variable]()
-  private val references = Memo[LocalId, Thunk]()
-
   /**
    * The values of constants and of recursor rules at given levels, by constant and levels (and
-   * constructor). An instance depends only on these and on the session's environment.
+   * constructor). An instance depends only on these and on the session's environment: no object
+   * stands for a constant at given levels, since a head is made at each occurrence.
    */
   private val instances = Memo[(Name, List[Level]), Value]()
   private val ruleInstances = Memo[(Name, List[Level], Name), Value]()
-
-  /**
-   * Weak head normal forms and δ-unfoldings, by value. Both are deterministic functions of the
-   * value, which is immutable, so a value's unfolding is computed at most once.
-   */
-  private val normalForms = Memo[IdentityKey[Value], Value]()
-  private val unfoldings = Memo[IdentityKey[Value], Option[Value]]()
 
   // Evaluation
 
@@ -87,11 +88,14 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     case Expr.BVar(index) => env.entry(index).value
     case Expr.FVar(local) => reference(local)
     case Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => Thunk.ready(evaluate(term, env))
-    case _ => delayed(Occurrence.of(term, env))(Thunk.delayed(term, env)(compute(term, env)))
+    case _ => delayed(Occurrence.of(term, env))(Thunk.delayed(term, env))
   }
 
-  /** The variable of a local of the checking context. */
-  def variableOf(local: Local): Variable = variables(local.id) {
+  /**
+   * The variable of a local of the checking context: its type and definition are the local's own,
+   * as thunks shared with every occurrence of the same terms.
+   */
+  def variableOf(local: Local): Variable = {
     Variable(local, delay(local.tpe, Env.empty), local.value.map(delay(_, Env.empty)))
   }
 
@@ -100,30 +104,25 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    * type is the read-back `tpe`.
    */
   def freshVariable(name: Name, tpe: Thunk, info: BinderInfo): Variable = {
-    registered(Variable(locals.fresh(name, Readback.readback(tpe), info), tpe, None))
+    Variable(locals.fresh(name, tpe.term, info), tpe, None)
   }
 
   /** A variable for a `let` opened by inference: a fresh `let`-bound local of the declaration. */
   def definedVariable(name: Name, tpe: Thunk, definition: Thunk): Variable = {
-    val local = locals.freshLet(name, Readback.readback(tpe), Readback.readback(definition))
-    registered(Variable(local, tpe, Some(definition)))
-  }
-
-  private def registered(variable: Variable): Variable = {
-    variables.remember(variable.local.id, variable)
-    variable
+    Variable(locals.freshLet(name, tpe.term, definition.term), tpe, Some(definition))
   }
 
   /** The thunk a local stands for: a variable, or, for a `let`-bound local, its ζ-reducible definition. */
-  def reference(local: Local): Thunk = references(local.id) {
-    val variable = variableOf(local)
-    variable.definition match {
-      case Some(definition) => Thunk.defined(variable, definition)
-      case None => Thunk.ready(Value.Applied(Head.Free(variable), Vector.empty))
-    }
+  def reference(local: Local): Thunk = referenceTo(variableOf(local))
+
+  /** The thunk a variable stands for: itself, or, for a `let`-bound one, its ζ-reducible definition. */
+  def referenceTo(variable: Variable): Thunk = variable.definition match {
+    case Some(definition) => Thunk.defined(variable, definition)
+    case None => Thunk.ready(Value.Applied(Head.Free(variable), Vector.empty))
   }
 
-  private def compute(term: Expr, env: Env): Value = term match {
+  /** The value of a delayed term, which `Thunk.force` keeps. */
+  private[semantic] def computeValue(term: Expr, env: Env): Value = term match {
     case Expr.App(_, _) => {
       term.arguments.foldLeft(evaluate(term.head, env))((function, argument) => apply(function, delay(argument, env)))
     }
@@ -175,7 +174,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   /** The field of a constructor application of `structure`; a string literal counts as its constructor form. */
   def projectConstructor(struct: Value, structure: Name, field: Int): Option[Thunk] = {
     val constructed = struct match {
-      case Value.Lit(literal: Literal.StringValue) => whnf(evaluate(literal.constructorForm, Env.empty))
+      case Value.Lit(literal: Literal.StringValue) => evaluate(literal.constructorForm, Env.empty).whnf
       case _ => struct
     }
     constructed match {
@@ -239,9 +238,9 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   /** The major premise as a constructor application, as far as K, reduction, literals and η make it one. */
   private def constructorForm(recursor: ConstantInfo.Recursor, major: Thunk): Value = {
     val candidate = if recursor.isK then constructorForK(recursor, major) else major
-    whnf(candidate.force) match {
+    candidate.force.whnf match {
       case Value.Lit(literal: Literal.NatValue) => evaluate(literal.constructorForm, Env.empty)
-      case Value.Lit(literal: Literal.StringValue) => whnf(evaluate(literal.constructorForm, Env.empty))
+      case Value.Lit(literal: Literal.StringValue) => evaluate(literal.constructorForm, Env.empty).whnf
       case reduced => expandStructure(recursor, reduced)
     }
   }
@@ -252,7 +251,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    * equal.
    */
   private def constructorForK(recursor: ConstantInfo.Recursor, major: Thunk): Thunk = {
-    val majorType = whnf(typeOf(major))
+    val majorType = major.tpe.whnf
     val candidate = majorType match {
       case Value.Applied(Head.Constant(name, levels), arguments) if recursor.majorInductive.contains(name) => {
         environment.inductive(name).flatMap(_.constructors.headOption).map { constructor =>
@@ -261,7 +260,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
       }
       case _ => None
     }
-    candidate.map(Thunk.ready).filter(constructor => isDefEq(majorType, typeOf(constructor))).getOrElse(major)
+    candidate.filter(constructor => isDefEq(majorType, constructor.tpe)).map(Thunk.ready).getOrElse(major)
   }
 
   /**
@@ -273,7 +272,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     recursor.majorInductive match {
       case Some(inductive)
       if recursor.isLargeEliminating && environment.isStructureLike(inductive) && !isConstructorApplication(major) => {
-        whnf(typeOf(Thunk.ready(major))) match {
+        major.tpe.whnf match {
           case Value.Applied(Head.Constant(name, levels), parameters) if name == inductive => {
             etaExpanded(Thunk.ready(major), inductive, levels, parameters).getOrElse(major)
           }
@@ -308,7 +307,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    * Quot.lift f h (Quot.mk r a) ⇝ f a        Quot.ind h (Quot.mk r a) ⇝ h a
    */
   private def reduceQuotient(elimination: QuotientElimination, arguments: Vector[Thunk]): Option[Value] = {
-    whnf(arguments(elimination.valuePosition).force) match {
+    arguments(elimination.valuePosition).force.whnf match {
       case Value.Applied(Head.Constant(name, _), quotient)
       if name == KnownNames.quotMk && quotient.size == Quotient.constructorArity => {
         Some(apply(arguments(elimination.functionPosition).force, quotient.last))
@@ -323,7 +322,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   @tailrec
   final def whnfCoreFull(value: Value): Value = value match {
     case Value.Applied(Head.Projection(structure, field, struct), arguments) => {
-      projectConstructor(whnf(struct.force), structure, field) match {
+      projectConstructor(struct.force.whnf, structure, field) match {
         case Some(projected) => whnfCoreFull(arguments.foldLeft(projected.force)(apply))
         case None => value
       }
@@ -331,17 +330,19 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     case _ => value
   }
 
-  /** The weak head normal form: `whnfCoreFull`, then the `Nat` extension or δ, repeatedly. */
-  def whnf(value: Value): Value = normalForms(IdentityKey(value))(normalize(value))
-
+  /**
+   * The weak head normal form, which `Value.whnf` keeps: `whnfCoreFull`, then the `Nat` extension or
+   * δ, repeated in a loop. Only the value asked for keeps its normal form; each value unfolded on the
+   * way keeps its unfolding.
+   */
   @tailrec
-  private def normalize(value: Value): Value = {
+  final private[semantic] def computeWhnf(value: Value): Value = {
     val core = whnfCoreFull(value)
     reduceNat(core) match {
       case Some(literal) => literal
       case None => {
-        unfold(core) match {
-          case Some(unfolded) => normalize(unfolded)
+        core.unfolding match {
+          case Some(unfolded) => computeWhnf(unfolded)
           case None => core
         }
       }
@@ -351,16 +352,17 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   /*
    * c.{ℓ⃗} a⃗ ⇝ v[u⃗ := ℓ⃗] a⃗    where c is a definition or theorem with parameters u⃗ and value v
    */
-  /** The δ-unfolding of a constant application, if its head unfolds at the levels it is given. */
-  def unfold(value: Value): Option[Value] = value match {
+  /**
+   * The δ-unfolding of a constant application, if its head unfolds at the levels it is given, which
+   * `Value.unfolding` keeps.
+   */
+  private[semantic] def computeUnfolding(value: Value): Option[Value] = value match {
     case Value.Applied(Head.Constant(name, levels), arguments) => {
-      unfoldings(IdentityKey(value)) {
-        environment.find(name).flatMap(_.unfolding).filter(_.levelParams.length == levels.length).map { unfolding =>
-          val unfolded = instances((name, levels)) {
-            evaluate(unfolding.value, Env.at(LevelSubstitution.of(unfolding.levelParams, levels)))
-          }
-          arguments.foldLeft(unfolded)(apply)
+      environment.find(name).flatMap(_.unfolding).filter(_.levelParams.length == levels.length).map { unfolding =>
+        val unfolded = instances((name, levels)) {
+          evaluate(unfolding.value, Env.at(LevelSubstitution.of(unfolding.levelParams, levels)))
         }
+        arguments.foldLeft(unfolded)(apply)
       }
     }
     case _ => None
@@ -387,13 +389,13 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   /** `Nat.succ n` and the operations of `NatOperation` on arguments that reduce to literals. */
   def reduceNat(value: Value): Option[Value] = value match {
     case Value.Applied(Head.Constant(name, Nil), Vector(argument)) if name == KnownNames.natSucc => {
-      natValue(whnf(argument.force)).map(number => literalOrFail(NatOperation.literal(number.successor, config)))
+      natValue(argument.force.whnf).map(number => literalOrFail(NatOperation.literal(number.successor, config)))
     }
     case Value.Applied(Head.Constant(name, Nil), Vector(left, right)) => {
       for {
         operation <- NatOperation.named(name)
-        leftNumber <- natValue(whnf(left.force))
-        rightNumber <- natValue(whnf(right.force))
+        leftNumber <- natValue(left.force.whnf)
+        rightNumber <- natValue(right.force.whnf)
       } yield literalOrFail(operation.evaluate(leftNumber, rightNumber, config))
     }
     case _ => None

@@ -4,9 +4,13 @@ import scala.annotation.tailrec
 
 import scalean.kernel.contract.{KernelError, ResourceLimit}
 import scalean.kernel.environment.{ConstantInfo, DefinitionSafety}
-import scalean.kernel.semantic.{Entry, Env, Head, Occurrence, Readback, Value, Variable}
+import scalean.kernel.semantic.{Entry, Env, Head, Origin, Readback, Value, Variable}
 import scalean.kernel.term.{BinderKind, Expr, KnownNames, Level, Literal, Name}
-import scalean.util.Memo
+
+/** Whether inference verifies every premise or trusts that the term is well typed. */
+enum InferenceMode {
+  case Checking, Inferring
+}
 
 /**
  * Type inference on terms in environments of values (`infer_type_core`), for a `Session`. In
@@ -16,45 +20,62 @@ import scalean.util.Memo
  */
 trait Inference { self: Session =>
 
-  /**
-   * Inferred types, one table per mode, by occurrence (`Occurrence`). Inference reads only the term,
-   * the entries of its loose bound variables (values and types, which never change), the universe
-   * instantiation and the session.
-   */
-  private val inferredTypes: Map[InferenceMode, Memo[Occurrence, Value]] =
-    InferenceMode.values.map(_ -> Memo[Occurrence, Value]()).toMap
-
   /** The type of `term` in `env`, verifying that it is well typed. */
   def check(term: Expr, env: Env): Value = infer(term, env, InferenceMode.Checking)
 
   /** The type of `term` in `env`, which is known to be well typed. */
   def inferType(term: Expr, env: Env): Value = infer(term, env, InferenceMode.Inferring)
 
+  /**
+   * The type of `term` in `env`. The type of a compound term is kept by the thunk of its occurrence
+   * (`Thunk.checked`, `Thunk.tpe`), so every occurrence of one term over the same entries is
+   * inferred once in each mode.
+   */
   private def infer(term: Expr, env: Env, mode: InferenceMode): Value = {
     if term.looseBVarRange > env.size then fail(KernelError.LooseBoundVariable(term))
-    inferredTypes(mode)(Occurrence.of(term, env)) {
-      term match {
-        case Expr.BVar(index) => {
-          env.entry(index) match {
-            case Entry.Typed(_, tpe) => tpe.force
-            case Entry.Untyped(value) => typeOf(value)
-          }
-        }
-        case Expr.FVar(local) => variableOf(local).tpe.force
-        case Expr.Sort(level) => {
-          if mode == InferenceMode.Checking then checkLevel(level)
-          Value.Sort(level.instantiate(env.levels).succ)
-        }
-        case Expr.Const(name, levels) => inferConstant(name, levels.map(_.instantiate(env.levels)), mode)
-        case Expr.Lit(literal) => inferLiteral(literal)
-        case _: Expr.Lambda => inferLambda(term, env, mode)
-        case _: Expr.Pi => inferPi(term, env, mode)
-        case application: Expr.App => inferApplication(application, env, mode)
-        case _: Expr.Let => inferLet(term, env, mode)
-        case Expr.Projection(structure, field, struct) => {
-          projectionType(delay(struct, env), infer(struct, env, mode), structure, field)(readback(term, env))
+    term match {
+      case Expr.BVar(_) | Expr.FVar(_) | Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => inferNode(term, env, mode)
+      case _ => {
+        mode match {
+          case InferenceMode.Checking => delay(term, env).checked
+          case InferenceMode.Inferring => delay(term, env).tpe
         }
       }
+    }
+  }
+
+  private[kernel] def computeType(origin: Origin): Value = typeOfOrigin(origin, InferenceMode.Inferring)
+
+  private[kernel] def computeCheckedType(origin: Origin): Value = typeOfOrigin(origin, InferenceMode.Checking)
+
+  /** The type of what a thunk stands for: its term's, a value's own, or a variable's. */
+  private def typeOfOrigin(origin: Origin, mode: InferenceMode): Value = origin match {
+    case Origin.Delayed(env, term) => inferNode(term, env, mode)
+    case Origin.Ready(value) => value.tpe
+    case Origin.Defined(variable, _) => variable.tpe.force
+  }
+
+  /** The rule for the outermost node of `term`. */
+  private def inferNode(term: Expr, env: Env, mode: InferenceMode): Value = term match {
+    case Expr.BVar(index) => {
+      env.entry(index) match {
+        case Entry.Typed(_, tpe) => tpe.force
+        case Entry.Untyped(value) => value.tpe
+      }
+    }
+    case Expr.FVar(local) => variableOf(local).tpe.force
+    case Expr.Sort(level) => {
+      if mode == InferenceMode.Checking then checkLevel(level)
+      Value.Sort(level.instantiate(env.levels).succ)
+    }
+    case Expr.Const(name, levels) => inferConstant(name, levels.map(_.instantiate(env.levels)), mode)
+    case Expr.Lit(literal) => inferLiteral(literal)
+    case _: Expr.Lambda => inferLambda(term, env, mode)
+    case _: Expr.Pi => inferPi(term, env, mode)
+    case application: Expr.App => inferApplication(application, env, mode)
+    case _: Expr.Let => inferLet(term, env, mode)
+    case Expr.Projection(structure, field, struct) => {
+      projectionType(delay(struct, env), infer(struct, env, mode), structure, field)(readback(term, env))
     }
   }
 
@@ -116,7 +137,7 @@ trait Inference { self: Session =>
       case Expr.Lambda(name, domain, body, info) => {
         if mode == InferenceMode.Checking then ensureSort(infer(domain, inner, mode))
         val variable = freshVariable(name, delay(domain, inner), info)
-        open(body, inner :+ Entry.Typed(reference(variable.local), variable.tpe), variables :+ variable)
+        open(body, inner :+ Entry.Typed(referenceTo(variable), variable.tpe), variables :+ variable)
       }
       case body => Opened(body, inner, variables)
     }
@@ -135,7 +156,7 @@ trait Inference { self: Session =>
       case Expr.Pi(name, domain, body, info) => {
         val level = ensureSort(infer(domain, inner, mode)).level
         val variable = freshVariable(name, delay(domain, inner), info)
-        open(body, inner :+ Entry.Typed(reference(variable.local), variable.tpe), domainLevels :+ level)
+        open(body, inner :+ Entry.Typed(referenceTo(variable), variable.tpe), domainLevels :+ level)
       }
       case body => {
         val bodyLevel = ensureSort(infer(body, inner, mode)).level
@@ -195,7 +216,7 @@ trait Inference { self: Session =>
           }
         }
         val variable = definedVariable(name, declared, defined)
-        open(body, inner :+ Entry.Typed(reference(variable.local), declared), variables :+ variable)
+        open(body, inner :+ Entry.Typed(referenceTo(variable), declared), variables :+ variable)
       }
       case body => Opened(body, inner, variables)
     }

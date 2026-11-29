@@ -77,6 +77,7 @@ final class ValueInferenceSuite extends FunSuite {
 
   test("variables: a bound variable has its entry's type, a local its own; a loose one is rejected") {
     TestSession.run(context) { session =>
+      import session.given
       val env = Env.empty :+ Entry.Typed(Thunk.ready(Value.Sort(Level.Zero)), Thunk.ready(Value.Sort(one)))
       assertEquals(Readback.readback(session.check(Expr.BVar(0), env)), type0)
     }
@@ -159,14 +160,14 @@ final class ValueInferenceSuite extends FunSuite {
 
   test("the type of a value is that of the term it stands for; a thunk's is found without forcing it") {
     TestSession.run(context) { session =>
-      def typeOfValue(term: Expr): Expr = Readback.readback(session.typeOfValue(session.evaluate(term, Env.empty)))
+      def typeOfValue(term: Expr): Expr = Readback.readback(session.evaluate(term, Env.empty).tpe)
       assertEquals(typeOfValue(lambda("x", nat)(succ)), arrow(nat, nat))
       assertEquals(typeOfValue(arrow(nat, prop)), type0)
       assertEquals(typeOfValue(Expr.Projection(name("Prod"), 0, const("p"))), nat)
       assertEquals(typeOfValue(const("f")(zero)), nat)
       // Forcing and normalizing this argument would exceed the literal bound; its type needs neither.
       val huge = session.delay(const("Nat.pow")(natural(2), natural(BigInt(10).pow(18))), Env.empty)
-      assertEquals(Readback.readback(session.typeOf(huge)), nat)
+      assertEquals(Readback.readback(huge.tpe), nat)
       assert(session.isProposition(session.evaluate(equality(nat, zero, zero), Env.empty)))
       assert(!session.isProposition(session.evaluate(nat, Env.empty)))
     }

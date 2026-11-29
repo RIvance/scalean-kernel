@@ -519,21 +519,21 @@ def infer(environment: Environment, expr: Expr): Expr
 also after a parameter list that spans several lines:
 
 ```scala
-final class TypeChecker(
+final class Session(
   environment: Environment,
   config: KernelConfig
-)(using scope: KernelScope) extends Reduction, Conversion {
+)(using scope: KernelScope) extends Inference, ValueConversion {
   ...
 }
 ```
 
 ```scala
 // Avoid
-final class TypeChecker(
+final class Session(
   environment: Environment,
   config: KernelConfig
 )(using scope: KernelScope)
-  extends Reduction, Conversion {
+  extends Inference, ValueConversion {
 ```
 
 If the parents do not fit on that line, `) extends` ends the line, the parents
@@ -547,8 +547,8 @@ final class Session(
   environment: Environment
 ) extends
   Inference,
-  Normalization,
-  Conversion
+  ValueTyping,
+  ValueConversion
 {
   // format: on
   ...

@@ -15,7 +15,7 @@ import scalean.kernel.environment.{
 }
 import scalean.kernel.inductive.InductiveDeclarations.invalid
 import scalean.kernel.term.{BinderInfo, Expr, KnownNames, Level, LevelOrder, Local, LocalSupply, Name}
-import scalean.kernel.typing.TypeChecker
+import scalean.kernel.typing.{Session, SyntacticView}
 
 /**
  * A mutual block of inductive types without nested occurrences: its checks and the constants it
@@ -55,8 +55,8 @@ final private[inductive] class MutualBlock(
     Admission(withRecursors, inductives ++ constructors ++ recursors)
   }
 
-  private def session(snapshot: Environment, universeParams: List[Name]): TypeChecker = {
-    TypeChecker(snapshot, config, locals, safety, universeParams)
+  private def session(snapshot: Environment, universeParams: List[Name]): SyntacticView = {
+    SyntacticView(Session(snapshot, config, locals, safety, universeParams))
   }
 
   /** A fresh local for the binder of `pi`, typed without annotations (`mk_local_decl_for`). */
@@ -69,7 +69,7 @@ final private[inductive] class MutualBlock(
    * Opens the Π binders of a type, in weak head normal form before each binder: the first
    * `leading.size` binders are instantiated with `leading`, the others with fresh locals.
    */
-  private def telescope(tpe: Expr, leading: Vector[Expr], checker: TypeChecker): (Vector[Local], Expr) = {
+  private def telescope(tpe: Expr, leading: Vector[Expr], checker: SyntacticView): (Vector[Local], Expr) = {
     @tailrec
     def openFrom(current: Expr, position: Int, opened: Vector[Local]): (Vector[Local], Expr) = {
       checker.whnf(current) match {
@@ -126,7 +126,7 @@ final private[inductive] class MutualBlock(
   private def instantiateBlockParameters(
     inductiveType: InductiveType,
     parameters: Vector[Local],
-    checker: TypeChecker
+    checker: SyntacticView
   ): Expr = {
     parameters.foldLeft(inductiveType.tpe) { (tpe, parameter) =>
       checker.whnf(tpe) match {
@@ -204,7 +204,7 @@ final private[inductive] class MutualBlock(
     fieldType: Expr,
     constructor: Name,
     argument: Int,
-    checker: TypeChecker
+    checker: SyntacticView
   ): Unit = {
     val reduced = checker.whnf(fieldType)
     if mentionsBlockType(reduced) then {
@@ -239,7 +239,7 @@ final private[inductive] class MutualBlock(
    * type lives in the block's universe (unless the types are propositions) and is positive.
    * Returns the type after the binders.
    */
-  private def checkConstructorArguments(shape: Shape, constructor: ConstructorType, checker: TypeChecker): Expr = {
+  private def checkConstructorArguments(shape: Shape, constructor: ConstructorType, checker: SyntacticView): Expr = {
     @tailrec
     def walk(current: Expr, position: Int): Expr = current match {
       case pi: Expr.Pi if position < parameterCount => {
@@ -300,7 +300,7 @@ final private[inductive] class MutualBlock(
     shape: Shape,
     field: Local,
     declaredType: Expr,
-    checker: TypeChecker
+    checker: SyntacticView
   ): Option[Hypothesis] = {
     val (binders, target) = telescope(declaredType, Vector.empty, checker)
     validTypeApplication(shape, target).map(index =>
@@ -308,7 +308,7 @@ final private[inductive] class MutualBlock(
     )
   }
 
-  private def openConstructor(shape: Shape, constructor: ConstructorType, checker: TypeChecker): OpenedConstructor = {
+  private def openConstructor(shape: Shape, constructor: ConstructorType, checker: SyntacticView): OpenedConstructor = {
     @tailrec
     def walk(current: Expr, position: Int, fields: Vector[Field]): OpenedConstructor = current match {
       case pi: Expr.Pi if position < parameterCount => {
@@ -340,7 +340,7 @@ final private[inductive] class MutualBlock(
    * be propositions, and the block is mutual, has several constructors, or has one constructor
    * with a field that is not a proof and does not occur among the arguments of its result type.
    */
-  private def eliminatesOnlyIntoProp(shape: Shape, checker: TypeChecker): Boolean = {
+  private def eliminatesOnlyIntoProp(shape: Shape, checker: SyntacticView): Boolean = {
     if shape.resultLevel.isNeverZero then {
       false
     } else if types.size > 1 then {
@@ -414,7 +414,7 @@ final private[inductive] class MutualBlock(
     def recursor(index: Int): Expr = Expr.Const(recursorName(index), universeParams.map(Level.Param(_)))
   }
 
-  private def recursorPremises(shape: Shape, checker: TypeChecker): Premises = {
+  private def recursorPremises(shape: Shape, checker: SyntacticView): Premises = {
     val eliminationLevel = {
       if eliminatesOnlyIntoProp(shape, checker) then Level.Zero else Level.Param(eliminationUniverse)
     }

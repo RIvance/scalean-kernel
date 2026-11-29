@@ -3,7 +3,7 @@ package scalean.kernel.inductive
 import scalean.kernel.contract.{Admissibility, Admission, KernelConfig, KernelScope}
 import scalean.kernel.environment.{ConstantInfo, ConstantVal, Declaration, DefinitionSafety, Environment, RecursorRule}
 import scalean.kernel.term.{BinderKind, Expr, KnownNames, LocalSupply, Name}
-import scalean.kernel.typing.TypeChecker
+import scalean.kernel.typing.{Session, SyntacticView}
 
 /**
  * The constants of a declaration with nested occurrences, obtained from those of its auxiliary
@@ -62,8 +62,8 @@ final private[inductive] class NestedRestoration(
     Admission(extended, restored)
   }
 
-  private def session(snapshot: Environment, universeParams: List[Name]): TypeChecker = {
-    TypeChecker(snapshot, config, locals, safety, universeParams)
+  private def session(snapshot: Environment, universeParams: List[Name]): SyntacticView = {
+    SyntacticView(Session(snapshot, config, locals, safety, universeParams))
   }
 
   private def restoreRecursor(recursor: ConstantInfo.Recursor): ConstantInfo.Recursor = {

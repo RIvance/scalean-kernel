@@ -19,8 +19,9 @@ import scalean.kernel.term.{BinderInfo, Expr, Level, Local, LocalSupply}
  * Generated well-typed terms over a small context. The terms combine β-redexes, `let`, glued
  * definitions, literal arithmetic, recursors (including K-like reduction and structure η),
  * quotients and projections, over a free local `x` and a `let`-bound local `y`. Every local is
- * one of `supply`, the supply sessions on these terms must open their binders with. Pairs of terms
- * exercise definitional equality.
+ * one of `supply`, the supply sessions on these terms must open their binders with. Each term comes
+ * with what it must yield: its type, the error it is rejected with, or for a pair of terms, whether
+ * they are convertible where a rule of definitional equality decides it.
  */
 final class GeneratedTerms {
   val supply = LocalSupply()
@@ -206,80 +207,85 @@ final class GeneratedTerms {
     )
   }
 
-  /** Well-typed terms, closed except for the free local `x` and the `let`-bound local `y`. */
-  val terms: Gen[Expr] = for {
+  /** Well-typed terms, closed except for the free local `x` and the `let`-bound local `y`, with their types. */
+  val terms: Gen[TypedTerm] = for {
     shape <- Gen.oneOf(Shape.values.toIndexedSeq)
     depth <- Gen.choose(0, 4)
     generated <- term(shape, depth, Vector.empty)
-  } yield generated
+  } yield TypedTerm(generated, typeOf(shape))
 
-  /** Pairs for the rules that need no generated term. */
-  private val rules: Gen[(Expr, Expr)] = {
-    val proofs = Gen.oneOf(const("e"), refl(nat, zero), const("zeroRefl"))
-    val numerals = for {
-      (number, offset) <- Gen.zip(Gen.choose(0, 40), Gen.choose(0, 3))
-      left <- Gen.choose(0, number)
-      right <- Gen.oneOf(
+  /** A pair of the numerals `n` and `succ (succ … m)`, a sum or a product, equal when their values are. */
+  private val numerals: Gen[TermPair] = for {
+    (number, offset) <- Gen.zip(Gen.choose(0, 40), Gen.choose(0, 3))
+    left <- Gen.choose(0, number)
+    (right, value) <- Gen.oneOf(
+      (
         (1 to offset).foldLeft(natural((number - offset).max(0)))((term, _) => succ(term)),
-        add(natural(left), natural(number - left)),
-        mul(natural(left), natural(2))
-      )
-    } yield (natural(number), right)
+        (number - offset).max(0) + offset
+      ),
+      (add(natural(left), natural(number - left)), number),
+      (mul(natural(left), natural(2)), left * 2)
+    )
+  } yield TermPair(natural(number), right, Some(value == number))
+
+  /** Pairs for the rules that need no generated term, with their answers. */
+  private val rules: Gen[TermPair] = {
+    val proofs = Gen.oneOf(const("e"), refl(nat, zero), const("zeroRefl"))
     val strings = for {
       text <- Gen.oneOf("", "a", "ab", "λ")
       other <- Gen.oneOf(text, text + "c")
     } yield {
       val characters = other.codePoints().toArray.toList.map(character)
-      (string(text), const("String.ofList")(listOf(const("Char"), characters*)))
+      TermPair(string(text), const("String.ofList")(listOf(const("Char"), characters*)), Some(text == other))
     }
     val binders = Gen.oneOf(
-      (lambda("a", nat)(succ), lambda("b", nat)(succ)),
-      (lambda("a", nat)(succ), lambda("a", nat)(a => add(a, natural(1)))),
-      (lambda("a", nat)(succ), lambda("a", bool)(_ => natural(1))),
-      (arrow(nat, nat), pi("n", nat)(_ => nat)),
-      (arrow(nat, nat), arrow(nat, bool)),
-      (pi("n", nat)(n => equality(nat, n, n)), pi("m", nat)(m => equality(nat, add(m, zero), m)))
+      TermPair(lambda("a", nat)(succ), lambda("b", nat)(succ), Some(true)),
+      TermPair(lambda("a", nat)(succ), lambda("a", nat)(a => add(a, natural(1))), Some(true)),
+      TermPair(lambda("a", nat)(succ), lambda("a", bool)(_ => natural(1)), Some(false)),
+      TermPair(arrow(nat, nat), pi("n", nat)(_ => nat), Some(true)),
+      TermPair(arrow(nat, nat), arrow(nat, bool), Some(false)),
+      TermPair(pi("n", nat)(n => equality(nat, n, n)), pi("m", nat)(m => equality(nat, add(m, zero), m)), Some(true))
     )
     Gen.oneOf(
-      Gen.zip(proofs, proofs),
+      Gen.zip(proofs, proofs).map((left, right) => TermPair(left, right, Some(true))),
       numerals,
       strings,
       binders,
-      Gen.const((const("box"), const("Box.intro")(natural(0), const("True.intro")))),
-      Gen.const((const("token"), const("PUnit.unit", one))),
-      Gen.const((sort(Level.Max(one, Level.Zero)), type0)),
-      Gen.const((sort(Level.Max(one, one.succ)), type0)),
-      Gen.const((free.toExpr, defined.toExpr)),
-      Gen.const((defined.toExpr, natural(3))),
-      Gen.const((const("Nat.beq")(defined.toExpr, natural(3)), const("Bool.true")))
+      Gen.const(TermPair(const("box"), const("Box.intro")(natural(0), const("True.intro")), Some(true))),
+      Gen.const(TermPair(const("token"), const("PUnit.unit", one), Some(true))),
+      Gen.const(TermPair(sort(Level.Max(one, Level.Zero)), type0, Some(true))),
+      Gen.const(TermPair(sort(Level.Max(one, one.succ)), type0, Some(false))),
+      Gen.const(TermPair(free.toExpr, defined.toExpr, Some(false))),
+      Gen.const(TermPair(defined.toExpr, natural(3), Some(true))),
+      Gen.const(TermPair(const("Nat.beq")(defined.toExpr, natural(3)), const("Bool.true"), Some(false)))
     )
   }
 
   /**
-   * Pairs of well-typed terms to compare. Most are two terms of one type, generated independently
-   * and mostly unequal, or a term and a variant made from it by a rule of definitional equality (β,
-   * ζ, η, structure η, unfolding); the others are literals against successors and sums, proofs of
-   * one proposition, unit-like values, string literals against their constructor form, sorts at
-   * equivalent levels, and binders.
+   * Pairs of well-typed terms to compare, with the answer where a rule decides it. Most are two
+   * terms of one type, generated independently, or a term and a variant made from it by a rule of
+   * definitional equality (β, ζ, η, structure η, unfolding); the others are literals against
+   * successors and sums, proofs of one proposition, unit-like values, string literals against
+   * their constructor form, sorts at equivalent levels, and binders.
    */
-  val pairs: Gen[(Expr, Expr)] = {
+  val pairs: Gen[TermPair] = {
     val independent = for {
       shape <- Gen.oneOf(Shape.values.toIndexedSeq)
       (leftDepth, rightDepth) <- Gen.zip(Gen.choose(0, 3), Gen.choose(0, 3))
       left <- term(shape, leftDepth, Vector.empty)
       right <- term(shape, rightDepth, Vector.empty)
-    } yield (left, right)
+    } yield TermPair(left, right, None)
     val related = for {
       shape <- Gen.oneOf(Shape.values.toIndexedSeq)
       depth <- Gen.choose(0, 3)
       original <- term(shape, depth, Vector.empty)
       variant <- variantOf(original, shape, depth)
-    } yield (original, variant)
+    } yield variant
     Gen.frequency(3 -> independent, 4 -> related, 2 -> rules)
   }
 
-  /** A term made from a closed `original` of `shape` by a rule of definitional equality, or by applying a function to it. */
-  private def variantOf(original: Expr, shape: Shape, depth: Int): Gen[Expr] = {
+  /** A closed `original` of `shape` paired with a term made from it, convertible when a rule of definitional equality makes it so. */
+  private def variantOf(original: Expr, shape: Shape, depth: Int): Gen[TermPair] = {
     val bound = for {
       boundShape <- Gen.oneOf(Shape.values.toIndexedSeq)
       value <- term(boundShape, depth, Vector.empty)
@@ -287,28 +293,32 @@ final class GeneratedTerms {
         Expr.App(Expr.Lambda(name("v"), typeOf(boundShape), original, BinderInfo.Default), value),
         Expr.Let(name("v"), typeOf(boundShape), value, original)
       )
-    } yield redex
-    val specific: Vector[Gen[Expr]] = shape match {
+    } yield TermPair(original, redex, Some(true))
+    def pair(variant: Expr, equal: Option[Boolean]): Gen[TermPair] = Gen.const(TermPair(original, variant, equal))
+    val specific: Vector[Gen[TermPair]] = shape match {
       case Shape.Number => {
         Vector(
-          Gen.const(add(original, zero)),
-          Gen.const(const("double")(original)),
-          Gen.const(add(original, original)),
-          Gen.const(succ(original))
+          pair(add(original, zero), Some(true)),
+          pair(const("double")(original), None),
+          pair(add(original, original), None),
+          pair(succ(original), Some(false))
         )
       }
-      case Shape.Truth => Vector(Gen.const(const("Nat.beq")(zero, zero)))
+      case Shape.Truth => Vector(pair(const("Nat.beq")(zero, zero), None))
       case Shape.Pair => {
         Vector(
-          Gen.const(pairOf(Expr.Projection(name("Prod"), 0, original), Expr.Projection(name("Prod"), 1, original))),
-          Gen.const(const("swap")(const("swap")(original))),
-          Gen.const(const("swap")(original))
+          pair(
+            pairOf(Expr.Projection(name("Prod"), 0, original), Expr.Projection(name("Prod"), 1, original)),
+            Some(true)
+          ),
+          pair(const("swap")(const("swap")(original)), Some(true)),
+          pair(const("swap")(original), None)
         )
       }
       case Shape.Function => {
         Vector(
-          Gen.const(Expr.Lambda(name("v"), nat, Expr.App(original, Expr.BVar(0)), BinderInfo.Default)),
-          Gen.const(lambda("n", nat)(n => const("double")(original(n))))
+          pair(Expr.Lambda(name("v"), nat, Expr.App(original, Expr.BVar(0)), BinderInfo.Default), Some(true)),
+          pair(lambda("n", nat)(n => const("double")(original(n))), None)
         )
       }
     }
@@ -316,44 +326,68 @@ final class GeneratedTerms {
   }
 
   /**
-   * One fault of a kind the checker reports, in a term that is well typed elsewhere: an argument
-   * of the wrong type, a non-function applied, a non-type as a binder domain, a `let` value of the
-   * wrong type, a constant that is unknown, given the wrong number of levels, an undeclared level,
-   * or unsafe or partial; a loose bound variable; or an invalid projection.
+   * One fault of a kind the checker reports, in a term that is well typed elsewhere, with that kind:
+   * an argument of the wrong type, a non-function applied, a non-type as a binder domain, a `let`
+   * value of the wrong type, a constant that is unknown, given the wrong number of levels, an
+   * undeclared level, or unsafe or partial; a loose bound variable; or an invalid projection.
    */
-  private val faults: Gen[Expr] = {
+  private val faults: Gen[Fault] = {
     def of(shape: Shape): Gen[Expr] = Gen.lzy(term(shape, 1, Vector.empty))
+    def projection(reason: String): String = s"InvalidProjection.$reason"
     Gen.oneOf(
-      of(Shape.Truth).map(succ),
-      Gen.zip(of(Shape.Number), of(Shape.Pair)).map((n, pair) => add(n, pair)),
-      of(Shape.Pair).map(const("f")(_)),
-      Gen.zip(of(Shape.Number), of(Shape.Number)).map((function, argument) => function(argument)),
-      of(Shape.Number).map(domain => Expr.Lambda(name("v"), domain, Expr.BVar(0), BinderInfo.Default)),
-      of(Shape.Number).map(domain => Expr.Pi(name("v"), domain, nat, BinderInfo.Default)),
-      Gen.zip(of(Shape.Truth), of(Shape.Number)).map((value, body) => Expr.Let(name("v"), nat, value, body)),
-      Gen.const(const("Missing")),
-      Gen.const(const("double", one)),
-      Gen.const(sort(param("w"))),
-      Gen.const(const("hazard")),
-      Gen.const(const("looping")),
-      Gen.const(succ(Expr.BVar(5))),
-      of(Shape.Pair).map(Expr.Projection(name("Prod"), 2, _)),
-      of(Shape.Number).map(Expr.Projection(name("Nat"), 0, _)),
-      of(Shape.Function).map(Expr.Projection(name("Prod"), 0, _)),
-      of(Shape.Pair).map(Expr.Projection(name("Bool"), 0, _)),
-      Gen.const(Expr.Projection(name("Box"), 0, const("box")))
+      of(Shape.Truth).map(truth => Fault(succ(truth), "ArgumentTypeMismatch")),
+      Gen.zip(of(Shape.Number), of(Shape.Pair)).map((n, pair) => Fault(add(n, pair), "ArgumentTypeMismatch")),
+      of(Shape.Pair).map(pair => Fault(const("f")(pair), "ArgumentTypeMismatch")),
+      Gen.zip(of(Shape.Number), of(Shape.Number)).map((function, argument) =>
+        Fault(function(argument), "FunctionExpected")
+      ),
+      of(Shape.Number).map(domain =>
+        Fault(Expr.Lambda(name("v"), domain, Expr.BVar(0), BinderInfo.Default), "SortExpected")
+      ),
+      of(Shape.Number).map(domain => Fault(Expr.Pi(name("v"), domain, nat, BinderInfo.Default), "SortExpected")),
+      Gen.zip(of(Shape.Truth), of(Shape.Number)).map((value, body) =>
+        Fault(Expr.Let(name("v"), nat, value, body), "LetTypeMismatch")
+      ),
+      Gen.const(Fault(const("Missing"), "UnknownConstant")),
+      Gen.const(Fault(const("double", one), "LevelArityMismatch")),
+      Gen.const(Fault(sort(param("w")), "UndeclaredLevelParameter")),
+      Gen.const(Fault(const("hazard"), "UnsafeReference")),
+      Gen.const(Fault(const("looping"), "PartialReference")),
+      Gen.const(Fault(succ(Expr.BVar(5)), "LooseBoundVariable")),
+      of(Shape.Pair).map(pair => Fault(Expr.Projection(name("Prod"), 2, pair), projection("FieldIndexOutOfRange"))),
+      of(Shape.Number).map(n => Fault(Expr.Projection(name("Nat"), 0, n), projection("NotAStructure"))),
+      of(Shape.Function).map(function =>
+        Fault(Expr.Projection(name("Prod"), 0, function), projection("NotAStructure"))
+      ),
+      of(Shape.Pair).map(pair => Fault(Expr.Projection(name("Bool"), 0, pair), projection("StructureMismatch"))),
+      Gen.const(Fault(Expr.Projection(name("Box"), 0, const("box")), projection("DataFromProposition")))
     )
   }
 
-  /** Terms with one fault, reached under binders, in a `let` or as an argument. */
-  val illTyped: Gen[Expr] = for {
+  /** Terms with one fault, reached under binders, in a `let` or as an argument, with the fault's kind. */
+  val illTyped: Gen[Fault] = for {
     fault <- faults
     context <- Gen.oneOf(0, 1, 2, 3)
     number <- term(Shape.Number, 1, Vector.empty)
-  } yield context match {
-    case 0 => fault
-    case 1 => Expr.App(Expr.Lambda(name("v"), nat, fault, BinderInfo.Default), number)
-    case 2 => Expr.Let(name("v"), nat, number, fault)
-    case _ => Expr.applications(const("Prod.mk", Level.Zero, Level.Zero), List(nat, nat, number, fault))
+  } yield {
+    val placed = context match {
+      case 0 => fault.term
+      case 1 => Expr.App(Expr.Lambda(name("v"), nat, fault.term, BinderInfo.Default), number)
+      case 2 => Expr.Let(name("v"), nat, number, fault.term)
+      case _ => Expr.applications(const("Prod.mk", Level.Zero, Level.Zero), List(nat, nat, number, fault.term))
+    }
+    fault.copy(term = placed)
   }
 }
+
+/** A well-typed term and its type. */
+final case class TypedTerm(term: Expr, tpe: Expr)
+
+/** Two well-typed terms to compare, and whether they are convertible, where a rule decides it. */
+final case class TermPair(left: Expr, right: Expr, convertible: Option[Boolean])
+
+/**
+ * A term with one fault, and the kind of error it is rejected with: the case of the error, and for
+ * an invalid projection its reason.
+ */
+final case class Fault(term: Expr, kind: String)

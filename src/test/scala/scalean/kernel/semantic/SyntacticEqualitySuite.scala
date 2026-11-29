@@ -14,7 +14,7 @@ final class SyntacticEqualitySuite extends FunSuite {
   test("occurrences of one term over the same entries are one key, at any de Bruijn index") {
     TestSession.run(environment) { session =>
       val x =
-        session.reference(session.freshVariable(name("x"), session.delay(nat, Env.empty), BinderInfo.Default).local)
+        session.referenceTo(session.freshVariable(name("x"), session.delay(nat, Env.empty), BinderInfo.Default))
       val y = session.delay(zero, Env.empty)
       val (inner, outer) = (Env.empty :+ Entry.Untyped(x), Env.empty :+ Entry.Untyped(x) :+ Entry.Untyped(y))
       val (shallow, deep) = (Occurrence.of(function(Expr.BVar(0)), inner), Occurrence.of(function(Expr.BVar(1)), outer))
@@ -29,8 +29,8 @@ final class SyntacticEqualitySuite extends FunSuite {
 
   test("a term over an environment equals the term it instantiates to, at any de Bruijn index") {
     TestSession.run(environment) { session =>
-      val x =
-        session.reference(session.freshVariable(name("x"), session.delay(nat, Env.empty), BinderInfo.Default).local)
+      import session.given
+      val x = session.referenceTo(session.freshVariable(name("x"), session.delay(nat, Env.empty), BinderInfo.Default))
       val y = session.delay(zero, Env.empty)
       val (inner, outer) = (Env.empty :+ Entry.Untyped(x), Env.empty :+ Entry.Untyped(y) :+ Entry.Untyped(x))
       val pair = (function(Expr.BVar(0)), const("Nat.add")(Expr.BVar(1), Expr.BVar(0)))

@@ -5,9 +5,9 @@ import scalean.kernel.term.{Expr, Level}
 /**
  * Readback of values as terms. It is syntactic: a thunk is read back from its origin, its term with
  * the environment substituted, and never forced; a closure likewise, under its binder. Only the head
- * structure that evaluation computed is new, so `readback(whnf(evaluate(t)))` has the shape of the
- * current checker's `whnf(t)`: a reduced head over unreduced, instantiated arguments. Variables
- * become their locals.
+ * structure that evaluation computed is new, so the readback of a value's `whnf` has the shape of
+ * the reference's `whnf`: a reduced head over unreduced, instantiated arguments. Variables become
+ * their locals.
  *
  * The term of a value or thunk is a property of its immutable parts, so each keeps it in a lazy
  * field (`Value.term`, `Thunk.term`), and a shared one is read back once.
@@ -30,7 +30,7 @@ object Readback {
   private[semantic] def termOf(origin: Origin): Expr = origin match {
     case Origin.Delayed(env, term) => substituted(term, env, binders = 0)
     case Origin.Ready(value) => value.term
-    case Origin.Defined(variable) => variable.local.toExpr
+    case Origin.Defined(variable, _) => variable.local.toExpr
   }
 
   private def termOf(head: Head): Expr = head match {

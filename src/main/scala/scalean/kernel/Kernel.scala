@@ -5,7 +5,8 @@ import scalean.kernel.environment.{ConstantInfo, Declaration, DefinitionSafety, 
 import scalean.kernel.inductive.InductiveDeclarations
 import scalean.kernel.quotient.Quotient
 import scalean.kernel.term.{Expr, LocalSupply}
-import scalean.kernel.typing.TypeChecker
+import scalean.kernel.semantic.Env
+import scalean.kernel.typing.Session
 import scalean.util.{Duplicates, Result}
 
 /** Admission of declarations: the kernel's single entry point. */
@@ -33,24 +34,24 @@ object Kernel {
 final private class DeclarationAdmission(environment: Environment, config: KernelConfig, locals: LocalSupply)(
   using scope: KernelScope
 ) {
-  private def session(snapshot: Environment, safety: DefinitionSafety, constant: ConstantInfo): TypeChecker = {
-    TypeChecker(snapshot, config, locals, safety, constant.levelParams)
+  private def session(snapshot: Environment, safety: DefinitionSafety, constant: ConstantInfo): Session = {
+    Session(snapshot, config, locals, safety, constant.levelParams)
   }
 
   /** The name is fresh, the universe parameters are distinct, and the type is a closed type. */
-  private def checkHeader(constant: ConstantInfo, checker: TypeChecker): Unit = {
+  private def checkHeader(constant: ConstantInfo, session: Session): Unit = {
     Admissibility.ensureFresh(environment, constant.name)
     Admissibility.ensureDistinct(constant.levelParams)
     Admissibility.ensureClosed(constant.name, constant.tpe)
-    checker.ensureSort(checker.check(constant.tpe))
+    session.ensureSort(session.check(constant.tpe, Env.empty))
   }
 
   /** The value is closed and its type is the declared type. */
-  private def checkValue(constant: ConstantInfo, value: Expr, checker: TypeChecker): Unit = {
+  private def checkValue(constant: ConstantInfo, value: Expr, session: Session): Unit = {
     Admissibility.ensureClosed(constant.name, value)
-    val valueType = checker.check(value)
-    if !checker.isDefEq(valueType, constant.tpe) then {
-      scope.fail(KernelError.DeclarationTypeMismatch(constant.name, constant.tpe, valueType))
+    val valueType = session.check(value, Env.empty)
+    if !session.isDefEq(valueType, session.evaluate(constant.tpe, Env.empty)) then {
+      scope.fail(KernelError.DeclarationTypeMismatch(constant.name, constant.tpe, valueType.term))
     }
   }
 
@@ -70,26 +71,28 @@ final private class DeclarationAdmission(environment: Environment, config: Kerne
       admitted(definition)
     }
     case DefinitionSafety.Safe | DefinitionSafety.Partial => {
-      val checker = session(environment, DefinitionSafety.Safe, definition)
-      checkHeader(definition, checker)
-      checkValue(definition, definition.body, checker)
+      val checking = session(environment, DefinitionSafety.Safe, definition)
+      checkHeader(definition, checking)
+      checkValue(definition, definition.body, checking)
       admitted(definition)
     }
   }
 
   def theorem(theorem: ConstantInfo.Theorem): Admission = {
-    val checker = session(environment, DefinitionSafety.Safe, theorem)
-    checkHeader(theorem, checker)
-    if !checker.isProposition(theorem.tpe) then scope.fail(KernelError.TheoremNotProposition(theorem.name))
-    checkValue(theorem, theorem.body, checker)
+    val checking = session(environment, DefinitionSafety.Safe, theorem)
+    checkHeader(theorem, checking)
+    if !checking.isProposition(checking.evaluate(theorem.tpe, Env.empty)) then {
+      scope.fail(KernelError.TheoremNotProposition(theorem.name))
+    }
+    checkValue(theorem, theorem.body, checking)
     admitted(theorem)
   }
 
   /** As in the reference kernel, the value of an opaque constant is checked in safe mode. */
   def opaque(opaque: ConstantInfo.Opaque): Admission = {
-    val checker = session(environment, DefinitionSafety.Safe, opaque)
-    checkHeader(opaque, checker)
-    checkValue(opaque, opaque.body, checker)
+    val checking = session(environment, DefinitionSafety.Safe, opaque)
+    checkHeader(opaque, checking)
+    checkValue(opaque, opaque.body, checking)
     admitted(opaque)
   }
 
