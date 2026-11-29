@@ -5,7 +5,9 @@ import scala.annotation.tailrec
 import scalean.kernel.contract.{KernelConfig, KernelError, KernelScope, ResourceLimit}
 import scalean.kernel.environment.{ConstantInfo, Environment}
 import scalean.kernel.quotient.{Quotient, QuotientElimination}
-import scalean.kernel.term.{Expr, KnownNames, Level, LevelSubstitution, Literal, Local, LocalId, Name, Natural}
+import scalean.kernel.term.{
+  BinderInfo, Expr, KnownNames, Level, LevelSubstitution, Literal, Local, LocalId, LocalSupply, Name, Natural
+}
 import scalean.util.{IdentityKey, Memo, Result}
 
 /**
@@ -23,8 +25,26 @@ trait Judgements {
 }
 
 /**
+ * What a computation on a term in an environment reads besides the term: the entries of the
+ * environment, or, for a closed term, only the instantiation of universe parameters. A memo keyed
+ * by a term and its scope is valid when the computation is deterministic in these: environments
+ * never change their entries.
+ */
+enum TermScope {
+  case Closed(levels: LevelSubstitution)
+  case Open(env: IdentityKey[Env])
+}
+
+object TermScope {
+  def of(term: Expr, env: Env): TermScope = {
+    if term.hasLooseBVars then Open(IdentityKey(env)) else Closed(env.levels)
+  }
+}
+
+/**
  * Evaluation of terms into values, and weak head normalization of values, for one checking session:
- * an environment, the configuration, and the session's typing judgements.
+ * an environment, the configuration, the locals of the declaration, and the session's typing
+ * judgements.
  *
  * Evaluation is `whnf_core` with cheap projections: β by environment extension, ζ, ι on recursors
  * and quotients (with `whnf` of the major premise), and projections of constructor applications.
@@ -35,24 +55,15 @@ trait Judgements {
  * Evaluation assumes well-typed input, as the reference's reductions do: every term it evaluates
  * has been checked, or derives from checked terms by reduction.
  */
-abstract class Evaluator(environment: Environment, config: KernelConfig)(using scope: KernelScope) extends Judgements {
-
-  /** What evaluating a term reads besides the term itself. */
-  private enum Reads {
-
-    /** A closed term reads only the instantiation of universe parameters. */
-    case Levels(levels: LevelSubstitution)
-
-    /** An open term reads the entries of its environment. */
-    case Entries(env: IdentityKey[Env])
-  }
+abstract class Evaluator(environment: Environment, config: KernelConfig, locals: LocalSupply)(
+  using scope: KernelScope
+) extends Judgements {
 
   /**
-   * The thunk of each compound term evaluated, by term and what its evaluation reads. Evaluation is
-   * deterministic in these and environments never change their entries, so every occurrence of a
-   * shared node in one environment shares one thunk, and is evaluated at most once.
+   * The thunk of each compound term evaluated, by term and scope. Every occurrence of a shared node
+   * in one environment shares one thunk, and is evaluated at most once.
    */
-  private val delayed = Memo[(Expr, Reads), Thunk]()
+  private val delayed = Memo[(Expr, TermScope), Thunk]()
 
   /** One variable, and one thunk standing for it, per local; locals are unique within a declaration. */
   private val variables = Memo[LocalId, Variable]()
@@ -91,10 +102,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig)(using s
     case Expr.BVar(index) => env.entry(index).value
     case Expr.FVar(local) => reference(local)
     case Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => Thunk.ready(evaluate(term, env))
-    case _ => {
-      val reads = if term.hasLooseBVars then Reads.Entries(IdentityKey(env)) else Reads.Levels(env.levels)
-      delayed((term, reads))(Thunk.delayed(term, env)(compute(term, env)))
-    }
+    case _ => delayed((term, TermScope.of(term, env)))(Thunk.delayed(term, env)(compute(term, env)))
   }
 
   /** The variable of a local of the checking context. */
@@ -102,8 +110,27 @@ abstract class Evaluator(environment: Environment, config: KernelConfig)(using s
     Variable(local, delay(local.tpe, Env.empty), local.value.map(delay(_, Env.empty)))
   }
 
+  /**
+   * A variable for a binder opened by inference: a fresh local of the declaration, whose syntactic
+   * type is the read-back `tpe`.
+   */
+  def freshVariable(name: Name, tpe: Thunk, info: BinderInfo): Variable = {
+    registered(Variable(locals.fresh(name, Readback.readback(tpe), info), tpe, None))
+  }
+
+  /** A variable for a `let` opened by inference: a fresh `let`-bound local of the declaration. */
+  def definedVariable(name: Name, tpe: Thunk, definition: Thunk): Variable = {
+    val local = locals.freshLet(name, Readback.readback(tpe), Readback.readback(definition))
+    registered(Variable(local, tpe, Some(definition)))
+  }
+
+  private def registered(variable: Variable): Variable = {
+    variables.remember(variable.local.id, variable)
+    variable
+  }
+
   /** The thunk a local stands for: a variable, or, for a `let`-bound local, its ζ-reducible definition. */
-  private def reference(local: Local): Thunk = references(local.id) {
+  def reference(local: Local): Thunk = references(local.id) {
     val variable = variableOf(local)
     variable.definition match {
       case Some(definition) => Thunk.defined(variable, definition)

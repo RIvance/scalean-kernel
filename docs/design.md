@@ -68,7 +68,7 @@ configuration.
 | `scalean.kernel.contract` | What every kernel operation shares: `Admission`, `Admissibility`, `KernelError`, `KernelConfig`, `KernelScope` | `kernel.environment`, `kernel.term`, `util` |
 | `scalean.kernel.quotient` | The quotient package | `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.semantic` | Values: evaluation, weak head normalization and readback; the `Nat` operations | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
-| `scalean.kernel.typing` | Checking sessions: inference, reduction, conversion, literal extensions | `kernel.semantic`, `kernel.quotient`, `kernel.contract`, `kernel.environment` |
+| `scalean.kernel.typing` | Checking sessions on terms and on values: inference, reduction, conversion, literal extensions | `kernel.semantic`, `kernel.quotient`, `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.inductive` | Inductive declarations and their recursors | `kernel.typing` |
 | `scalean.kernel` | `Kernel`: admission of declarations | `kernel.inductive`, `kernel.typing`, `kernel.quotient` |
 | `scalean.source` | The input contract: `DeclarationSource`, `SourceDeclaration`, `Provenance`, `SourceError`, `InputProblem` | `kernel.environment` |
@@ -474,7 +474,9 @@ enum Origin { case Delayed(env: Env, term: Expr); case Ready(value: Value); case
   `Untyped`; one made by checking also holds the declared type.
 - A `Variable` is a local of the checking context, with its type and, for a `let`, its
   definition, as thunks. An evaluator makes one variable per local; variables are equal iff their
-  locals are.
+  locals are. A binder opened on values gets a fresh local of the declaration's `LocalSupply`,
+  whose syntactic type is the read-back domain, so that its locals are unique within the
+  declaration like every other.
 
 Terms keep de Bruijn indices. Values identify variables by their locals, which are unique within
 a declaration, rather than by de Bruijn levels, so that a value means the same in every scope:
@@ -482,9 +484,9 @@ a table keyed by a value's identity is valid wherever the value occurs.
 
 ### 10.2 Evaluation
 
-An `Evaluator` belongs to one session: an environment, the configuration, and the session's
-`Judgements`, the type of a value and definitional equality, which K-like reduction and
-structure η need.
+An `Evaluator` belongs to one session: an environment, the configuration, the declaration's
+locals, and the session's `Judgements`, the type of a value and definitional equality, which
+K-like reduction and structure η need.
 
 ```text
 evaluate(#i, ρ)              = force(ρ(i))
@@ -530,6 +532,31 @@ origin, its term with the environment substituted, and never forced; a closure l
 its binder. Only the head structure that evaluation computed is new, so the readback of
 `whnf(evaluate(t))` has the shape of `whnf(t)` in §8: a reduced head over unreduced,
 instantiated arguments. Variables read back as their locals.
+
+### 10.5 Sessions on values
+
+A `Session` (`scalean.kernel.typing`) is an evaluator whose judgements are its own: inference on
+terms in environments, and the types of values. It serves one declaration, like a `TypeChecker`.
+
+**Inference** follows the rules of §7, on a term and the environment of its bound variables, in
+checking or inferring mode, and fails with the same errors. A bound variable has its entry's type:
+the declared type of a binder opened by checking, or the value's own type for a binding made by
+evaluation. Under a λ, Π or `let`, inference opens consecutive binders with fresh variables at
+once. The type of a λ is the Π over the opened variables of the body's type, and the type of a
+`let` is the body's type under its `let`s again, unused ones dropped, as the reference's
+`mk_pi` builds them: the body's type is read back and closed over the opened locals. A
+`let`-bound variable is therefore never free in the type of the whole `let`, and that type
+reduces as a closed term.
+
+**The types of values** (`typeOf`) are those of the terms they stand for. A delayed thunk's type
+is inferred from its origin, without forcing it; a variable's is its own; an application's is
+its head's type instantiated by its arguments; a λ's is found by inferring its body under a fresh
+variable. Projections are typed by the rule of §7, on values: earlier fields enter the field
+types as projections of the structure, which are not computed unless needed.
+
+**Definitional equality** is the syntactic checker's (§9) on the readbacks of the two values, in
+standard or eager mode (`ConversionMode`). The application rule compares the type of an
+`eagerReduce _ _` argument in eager mode; reduction compares in standard mode.
 
 ## 11. Declarations
 
@@ -791,11 +818,17 @@ deterministic, and entries are never changed.
 | values of constants and recursor rules at given levels | an evaluator | an instance depends only on the constant, the levels and the environment |
 | `whnf` and δ-unfoldings, per value | an evaluator | both are deterministic functions of an immutable value |
 | terms of values and thunks | one readback | values and thunks are immutable, so their terms never change |
+| inferred types on values, per mode | a session on values | inference reads the term, the entries of its environment (values and types, which never change) or, for a closed term, the universe instantiation, and the session |
+| types of constants at given levels, and types of values | a session on values | they depend only on the constant and levels, or on the immutable value, and on the environment |
 
 Every table belongs to one thread; the threads of a replay share only immutable values (§15.4).
 
-Eager reduction (§7) is not part of any key: it only lets conversion find more equalities, all of
-them valid, so a result found in either mode is correct in both.
+Eager reduction (§7) is not part of any key. Every result a session computes in either mode is
+a valid reduct or a valid equality, so a memoized result is sound in both modes. Eager mode does
+not only find more equalities, though: literal arithmetic on terms with free variables answers
+some comparisons before the comparison of arguments that would prove them, as in §9 step 5.
+Which reducts a session finds can therefore depend on the mode in which a term was first
+reduced.
 
 ## 18. Deviations from the reference
 

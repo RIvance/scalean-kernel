@@ -7,6 +7,7 @@ import scalean.kernel.TermSyntax.*
 import scalean.kernel.TestKernel
 import scalean.kernel.contract.{KernelConfig, KernelError}
 import scalean.kernel.environment.Environment
+import scalean.kernel.typing.{Session, TestSession}
 import scalean.kernel.term.{BinderInfo, Expr, Level, Literal, LocalSupply, Natural}
 import scalean.util.Result
 
@@ -52,12 +53,12 @@ final class EvaluationSuite extends FunSuite {
     axiom("packed", wrapped)
   ).foldLeft(environment)(TestKernel.admit)
 
-  private def evaluated[T](operation: CheckedEvaluator => T)(using Location): T =
+  private def evaluated[T](operation: Session => T)(using Location): T =
     evaluatedWith(LocalSupply())(operation)
 
   /** `operation` in a session whose checker opens binders with locals of `locals`. */
-  private def evaluatedWith[T](locals: LocalSupply)(operation: CheckedEvaluator => T)(using Location): T = {
-    CheckedEvaluator.run(context, locals)(operation) match {
+  private def evaluatedWith[T](locals: LocalSupply)(operation: Session => T)(using Location): T = {
+    TestSession.run(context, locals)(operation) match {
       case Result.Ok(result) => result
       case Result.Err(error) => fail(s"evaluation failed: $error")
     }
@@ -170,7 +171,7 @@ final class EvaluationSuite extends FunSuite {
     assertEquals(normal(succ(natural(41))), natural(42))
     assertEquals(core(add(natural(2), natural(3))), add(natural(2), natural(3)))
     val huge = const("Nat.pow")(natural(2), natural(BigInt(10).pow(18)))
-    CheckedEvaluator.run(context)(evaluator => evaluator.whnf(evaluator.evaluate(huge, Env.empty))) match {
+    TestSession.run(context)(evaluator => evaluator.whnf(evaluator.evaluate(huge, Env.empty))) match {
       case Result.Err(error) => assert(error.isResourceLimit, clue(error))
       case Result.Ok(value) => fail(s"$huge reduced to $value")
     }
@@ -220,7 +221,7 @@ final class EvaluationSuite extends FunSuite {
   }
 
   test("evaluation failures leave through the kernel scope") {
-    val result = CheckedEvaluator.run(context, config = KernelConfig.of(1).get) { evaluator =>
+    val result = TestSession.run(context, config = KernelConfig.of(1).get) { evaluator =>
       evaluator.whnf(evaluator.evaluate(add(natural(200), natural(200)), Env.empty))
     }
     assert(result match {
