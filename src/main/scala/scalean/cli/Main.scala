@@ -28,12 +28,20 @@ object Verdict {
 object Main {
   def main(arguments: Array[String]): Unit = {
     val exitCode = CommandLine.parse(arguments.toSeq) match {
-      case Some(options) => {
+      case Result.Ok(Request.Check(options)) => {
         val verdict = Check(options).run()
         println(verdict.label)
         verdict.exitCode
       }
-      case None => CommandLine.usageExitCode
+      case Result.Ok(Request.Usage(text)) => {
+        print(text)
+        CommandLine.usageTextExitCode
+      }
+      case Result.Err(error) => {
+        Console.err.println(s"Error: ${error.message}")
+        Console.err.println(CommandLine.usageHint)
+        CommandLine.usageExitCode
+      }
     }
     sys.exit(exitCode)
   }

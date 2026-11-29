@@ -8,7 +8,7 @@ lazy val root = rootProject
     scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked", "-Wunused:all", "-Werror"),
     libraryDependencies ++= Seq(
       "org.scala-lang" %% "toolkit" % "0.9.2",
-      "com.github.scopt" %% "scopt" % "4.1.0",
+      "info.picocli" % "picocli" % "4.7.7",
       "org.scalameta" %% "munit" % "1.3.6" % Test,
       "org.scalameta" %% "munit-scalacheck" % "1.3.1" % Test
     ),

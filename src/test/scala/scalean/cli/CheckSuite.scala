@@ -7,6 +7,8 @@ import scala.jdk.CollectionConverters.*
 
 import munit.FunSuite
 
+import scalean.util.Result
+
 /** Verdicts of whole checks, from small exports written to temporary files. */
 final class CheckSuite extends FunSuite {
   private def meta(version: String): String = {
@@ -28,12 +30,23 @@ final class CheckSuite extends FunSuite {
 
   private def axiomA(tpe: Int): String = s"""{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":$tpe}}"""
 
+  /** The options of a command line that asks for a check. */
+  private def options(arguments: String*): Option[Options] = CommandLine.parse(arguments) match {
+    case Result.Ok(Request.Check(options)) => Some(options)
+    case _ => None
+  }
+
+  /** The message of a command line that asks for nothing that can be done. */
+  private def usageError(arguments: String*): Option[String] = CommandLine.parse(arguments) match {
+    case Result.Err(UsageError(message)) => Some(message)
+    case _ => None
+  }
+
   private def verdict(lines: Seq[String], arguments: String*): Verdict = {
     val file = Files.createTempFile("scalean", ".ndjson")
     try {
       Files.write(file, lines.asJava, StandardCharsets.UTF_8)
-      val options = CommandLine.parse(arguments :+ file.toString).getOrElse(fail(s"invalid arguments $arguments"))
-      Check(options).run()
+      Check(options(arguments :+ file.toString*).getOrElse(fail(s"invalid arguments $arguments"))).run()
     } finally Files.delete(file)
   }
 
@@ -76,17 +89,42 @@ final class CheckSuite extends FunSuite {
   }
 
   test("the command line takes options and one input") {
-    assertEquals(CommandLine.parse(Seq("-")).map(_.input), Some(None))
+    assertEquals(options("-").map(_.input), Some(None))
     assertEquals(
-      CommandLine.parse(Seq("--verbose", "in.ndjson")).map(options => (options.input, options.verbose)),
+      options("--verbose", "in.ndjson").map(options => (options.input, options.verbose)),
       Some((Some(Path.of("in.ndjson")), true))
     )
-    assertEquals(CommandLine.parse(Seq.empty), None)
-    assertEquals(CommandLine.parse(Seq("--nat-literal-limit", "0", "in.ndjson")), None)
-    assertEquals(CommandLine.parse(Seq("--stack-size", "-1", "in.ndjson")), None)
-    assertEquals(CommandLine.parse(Seq("--jobs", "3", "-")).map(_.jobs), Some(3))
-    assertEquals(CommandLine.parse(Seq("-")).map(_.jobs), Some(CommandLine.defaultJobs))
-    assertEquals(CommandLine.parse(Seq("--jobs", "0", "-")), None)
+    assertEquals(
+      options("-").map(options => (options.verbose, options.stackSize)),
+      Some((false, CommandLine.defaultStackSize))
+    )
+    assertEquals(options("--jobs", "3", "-").map(_.jobs), Some(3))
+    assertEquals(options("--jobs=3", "-").map(_.jobs), Some(3))
+    assertEquals(options("-").map(_.jobs), Some(CommandLine.defaultJobs))
+    assertEquals(options("--stack-size", "4096", "-").map(_.stackSize), Some(4096L))
+    assertEquals(options("--nat-literal-limit", "8", "-").map(_.config.natLiteralByteLimit), Some(8L))
+  }
+
+  test("a command line that asks for nothing that can be done is a usage error") {
+    assert(usageError().isDefined)
+    assert(usageError("a.ndjson", "b.ndjson").isDefined)
+    assert(usageError("--frobnicate", "in.ndjson").isDefined)
+    assert(usageError("--jobs").isDefined)
+    assert(usageError("--jobs", "x", "-").isDefined)
+    assertEquals(usageError("--jobs", "0", "-"), Some("the number of jobs must be positive"))
+    assertEquals(usageError("--stack-size", "-1", "in.ndjson"), Some("the stack size must be positive"))
+    assert(usageError("--nat-literal-limit", "0", "in.ndjson").exists(_.contains("the bound must lie between 1 and")))
+  }
+
+  test("the usage text describes every option") {
+    CommandLine.parse(Seq("--help")) match {
+      case Result.Ok(Request.Usage(text)) => {
+        List("--nat-literal-limit", "--stack-size", "--jobs", "--verbose", "--help", "FILE|-").foreach { option =>
+          assert(text.contains(option), clue((option, text)))
+        }
+      }
+      case other => fail(s"--help gives $other")
+    }
   }
 
   test("the verdict does not depend on how many declarations are checked at once") {

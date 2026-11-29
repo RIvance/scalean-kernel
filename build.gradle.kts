@@ -7,7 +7,7 @@ plugins {
 dependencies {
     implementation(libs.scala.library)
     implementation(libs.scala.toolkit)
-    implementation(libs.scopt)
+    implementation(libs.picocli)
     testImplementation(libs.munit)
     testImplementation(libs.munit.scalacheck)
 }
@@ -39,8 +39,8 @@ tasks.test {
 }
 
 graalvmNative {
-    // The image's reflection metadata is part of the sources, under
-    // src/main/resources/META-INF/native-image.
+    // The image needs no reflection metadata: the command line is a model built in code, and the
+    // JSON readers are derived at compile time.
     metadataRepository {
         enabled = false
     }

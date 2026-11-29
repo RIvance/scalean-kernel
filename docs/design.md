@@ -75,7 +75,7 @@ configuration.
 | `scalean.source` | The input contract: `DeclarationSource`, `SourceDeclaration`, `Provenance`, `SourceError`, `InputProblem` | `kernel.environment` |
 | `scalean.source.ndjson` | lean4export NDJSON exports as a declaration source | `source`, uPickle |
 | `scalean.replay` | Admits a source's declarations, several at once, and verifies the derived ones | `kernel`, `source` |
-| `scalean.cli` | Command line, verdicts, exit codes, diagnostics | `replay`, `source.ndjson`, scopt |
+| `scalean.cli` | Command line, verdicts, exit codes, diagnostics | `replay`, `source.ndjson`, picocli |
 
 ### 3.2 Data flow
 
@@ -849,7 +849,11 @@ scalean-kernel [--nat-literal-limit BYTES] [--stack-size BYTES] [--jobs N] [--ve
 | declined: an unsupported format version or a reached resource bound | 2 |
 | error: a violated internal invariant or exhausted memory or stack | 3 |
 
-An invalid command line exits with 64, distinct from every verdict.
+An invalid command line exits with 64, distinct from every verdict, after its problem and a hint
+on standard error; `--help` prints the usage text and exits with 0. picocli parses the command line
+from a model of its options that each parse builds (`CommandLine.parse`), so no class of the
+program is inspected by reflection, and parsing only returns what the command line asks for: the
+program prints and exits.
 
 The verdict is printed on standard output, diagnostics on standard error. Checking recurses as deep
 as the terms are nested, so each checking thread, and the thread reading the export, has the stack

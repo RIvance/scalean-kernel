@@ -2,9 +2,12 @@ package scalean.cli
 
 import java.nio.file.Path
 
-import scopt.{OParser, Read}
+import picocli.CommandLine as Picocli
+import picocli.CommandLine.Model.{CommandSpec, OptionSpec, PositionalParamSpec}
+import picocli.CommandLine.ParameterException
 
 import scalean.kernel.contract.KernelConfig
+import scalean.util.Result
 
 /**
  * The options of a run.
@@ -16,6 +19,15 @@ import scalean.kernel.contract.KernelConfig
  * @param verbose whether to report what was checked on standard error
  */
 final case class Options(input: Option[Path], config: KernelConfig, stackSize: Long, jobs: Int, verbose: Boolean)
+
+/** What a command line asks for: a check, or the usage text. */
+enum Request {
+  case Check(options: Options)
+  case Usage(text: String)
+}
+
+/** A command line that asks for nothing that can be done, and why. */
+final case class UsageError(message: String)
 
 object CommandLine {
   val command: String = "scalean-kernel"
@@ -35,47 +47,107 @@ object CommandLine {
   /** The exit code of an invalid command line, distinct from every verdict. */
   val usageExitCode: Int = 64
 
-  private def defaults: Options = Options(None, KernelConfig.default, defaultStackSize, defaultJobs, verbose = false)
+  /** The exit code after the usage text is printed on request. */
+  val usageTextExitCode: Int = 0
 
-  /** A `Nat` literal bound in bytes, as a kernel configuration. */
-  private given Read[KernelConfig] = Read.reads { bytes =>
-    KernelConfig.of(bytes.toLong).getOrElse {
-      throw new IllegalArgumentException(s"the bound must lie between 1 and ${KernelConfig.largestNatLiteralByteLimit}")
+  /** What follows the message of a usage error on standard error. */
+  val usageHint: String = "Try --help for more information."
+
+  private object Names {
+    val natLiteralLimit = "--nat-literal-limit"
+    val stackSize = "--stack-size"
+    val jobs = "--jobs"
+    val verbose = "--verbose"
+    val help = "--help"
+  }
+
+  /**
+   * The command line's grammar, built by picocli's model rather than read from annotations, so that
+   * no class of the program is inspected by reflection. picocli's model records what it parses, so
+   * each parse builds its own.
+   */
+  private def specification: CommandSpec = {
+    val spec = CommandSpec.create().name(command)
+    spec.usageMessage().header(s"$command checks Lean 4 environments exported by lean4export").sortOptions(false)
+    def option(name: String, label: String, valueType: Class[?], description: String): OptionSpec = {
+      OptionSpec.builder(name).paramLabel(label).`type`(valueType).description(description).build()
+    }
+    spec.addOption(option(
+      Names.natLiteralLimit,
+      "BYTES",
+      classOf[java.lang.Long],
+      s"the largest Nat literal the kernel accepts or computes (default ${KernelConfig.default.natLiteralByteLimit})"
+    ))
+    spec.addOption(option(
+      Names.stackSize,
+      "BYTES",
+      classOf[java.lang.Long],
+      s"the stack size of each checking thread (default $defaultStackSize)"
+    ))
+    spec.addOption(option(
+      Names.jobs,
+      "N",
+      classOf[java.lang.Integer],
+      s"how many declarations are checked at once (default: the number of processors, $defaultJobs)"
+    ))
+    spec.addOption(OptionSpec.builder(Names.verbose).description("report what was checked on standard error").build())
+    spec.addOption(OptionSpec.builder(Names.help).usageHelp(true).description("print this usage text").build())
+    spec.addPositional(
+      PositionalParamSpec.builder()
+        .paramLabel("FILE|-")
+        .`type`(classOf[String])
+        .index("0")
+        .arity("1")
+        .required(true)
+        .description("the NDJSON export to check, or - for standard input")
+        .build()
+    )
+    spec
+  }
+
+  /** What the command line asks for, or why it asks for nothing that can be done. */
+  def parse(arguments: Seq[String]): Result[Request, UsageError] = {
+    val parser = Picocli(specification)
+    try {
+      val parsed = parser.parseArgs(arguments*)
+      if parsed.isUsageHelpRequested then Result.Ok(Request.Usage(parser.getUsageMessage))
+      else {
+        def matched[T](name: String): Option[T] = Option(parsed.matchedOption(name)).map(_.getValue[T])
+        val file = parsed.matchedPositionalValue[String](0, standardInput)
+        for {
+          config <- natLiteralLimit(matched[java.lang.Long](Names.natLiteralLimit).map(_.longValue))
+          stackSize <-
+            positive(matched[java.lang.Long](Names.stackSize).fold(defaultStackSize)(_.longValue), "the stack size")
+          jobs <-
+            positive(matched[java.lang.Integer](Names.jobs).fold(defaultJobs)(_.intValue).toLong, "the number of jobs")
+        } yield Request.Check(Options(
+          Option.when(file != standardInput)(Path.of(file)),
+          config,
+          stackSize,
+          jobs.toInt,
+          parsed.hasMatchedOption(Names.verbose)
+        ))
+      }
+    } catch {
+      case problem: ParameterException => Result.Err(UsageError(problem.getMessage))
     }
   }
 
-  private val parser: OParser[Unit, Options] = {
-    val builder = OParser.builder[Options]
-    import builder.*
-    OParser.sequence(
-      programName(command),
-      head(command, "checks Lean 4 environments exported by lean4export"),
-      opt[KernelConfig]("nat-literal-limit")
-        .valueName("BYTES")
-        .text(
-          s"the largest Nat literal the kernel accepts or computes (default ${defaults.config.natLiteralByteLimit})"
-        )
-        .action((config, options) => options.copy(config = config)),
-      opt[Long]("stack-size")
-        .valueName("BYTES")
-        .text(s"the stack size of each checking thread (default $defaultStackSize)")
-        .validate(bytes => if bytes > 0 then success else failure("the stack size must be positive"))
-        .action((bytes, options) => options.copy(stackSize = bytes)),
-      opt[Int]("jobs")
-        .valueName("N")
-        .text(s"how many declarations are checked at once (default: the number of processors, $defaultJobs)")
-        .validate(jobs => if jobs > 0 then success else failure("the number of jobs must be positive"))
-        .action((jobs, options) => options.copy(jobs = jobs)),
-      opt[Unit]("verbose")
-        .text("report what was checked on standard error")
-        .action((_, options) => options.copy(verbose = true)),
-      help("help").text("print this usage text"),
-      arg[String]("FILE|-")
-        .text("the NDJSON export to check, or - for standard input")
-        .action((file, options) => options.copy(input = Option.when(file != standardInput)(Path.of(file))))
-    )
+  /** The kernel's options for a `Nat` literal bound in bytes, or the default without one. */
+  private def natLiteralLimit(bytes: Option[Long]): Result[KernelConfig, UsageError] = bytes match {
+    case None => Result.Ok(KernelConfig.default)
+    case Some(limit) => {
+      KernelConfig.of(limit) match {
+        case Some(config) => Result.Ok(config)
+        case None => {
+          val bound = s"the bound must lie between 1 and ${KernelConfig.largestNatLiteralByteLimit}"
+          Result.Err(UsageError(s"Invalid value for option '${Names.natLiteralLimit}': $limit: $bound"))
+        }
+      }
+    }
   }
 
-  /** The options, or `None` after scopt has reported the problem on standard error. */
-  def parse(arguments: Seq[String]): Option[Options] = OParser.parse(parser, arguments, defaults)
+  private def positive(value: Long, what: String): Result[Long, UsageError] = {
+    if value > 0 then Result.Ok(value) else Result.Err(UsageError(s"$what must be positive"))
+  }
 }
