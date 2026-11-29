@@ -6,10 +6,8 @@ plugins {
 
 dependencies {
     implementation(libs.scala.library)
-    implementation(libs.jsoniter.core)
+    implementation(libs.scala.toolkit)
     implementation(libs.scopt)
-    // The codec macros run at compile time only.
-    compileOnly(libs.jsoniter.macros)
     testImplementation(libs.munit)
     testImplementation(libs.munit.scalacheck)
 }

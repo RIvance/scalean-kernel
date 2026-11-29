@@ -73,14 +73,14 @@ configuration.
 | `scalean.kernel.inductive` | Inductive declarations and their recursors | `kernel.typing` |
 | `scalean.kernel` | `Kernel`: admission of declarations | `kernel.inductive`, `kernel.typing`, `kernel.quotient` |
 | `scalean.source` | The input contract: `DeclarationSource`, `SourceDeclaration`, `Provenance`, `SourceError`, `InputProblem` | `kernel.environment` |
-| `scalean.source.ndjson` | lean4export NDJSON exports as a declaration source | `source`, jsoniter-scala |
+| `scalean.source.ndjson` | lean4export NDJSON exports as a declaration source | `source`, uPickle |
 | `scalean.replay` | Admits a source's declarations, several at once, and verifies the derived ones | `kernel`, `source` |
 | `scalean.cli` | Command line, verdicts, exit codes, diagnostics | `replay`, `source.ndjson`, scopt |
 
 ### 3.2 Data flow
 
 ```text
-NDJSON line ─jsoniter-scala─▶ ExportLine ─validate─▶ ExportRecord ─resolve─▶ SourceDeclaration
+NDJSON line ─uPickle────────▶ ExportLine ─validate─▶ ExportRecord ─resolve─▶ SourceDeclaration
                                                                                      │
           ReplayNode (position, task, dependencies) ◀─read─ ReplayReader ◀───────────┘
                 │
@@ -747,11 +747,12 @@ terms. The replay and the kernel never see the input format, so another source o
 **NDJSON.** `NdjsonSource` implements format version 3.1.0 of lean4export. Each line is one JSON
 value:
 
-1. jsoniter-scala decodes the line into `ExportLine`, a record with an optional index (`in`,
-   `il`, `ie`) and one optional field per record kind, using derived codecs: unexpected fields
-   are errors except in the informational metadata and in the payload of `mdata` annotations.
-   Enumerated fields decode into wire enums. `hints` is a string or an object; a codec chooses by
-   the next token between the derived codecs of the two forms.
+1. uPickle decodes the line into `ExportLine`, a record with an optional index (`in`, `il`,
+   `ie`) and one optional field per record kind, using derived readers (`ExportJson`):
+   unexpected fields are errors except in the informational metadata and in the payload of
+   `mdata` annotations, and numbers are read only from JSON integers, as the format writes them.
+   Enumerated fields decode into wire enums. `hints` is a string or an object; a reader chooses
+   by the kind of JSON value between the derived readers of the two forms.
 2. Validation turns the line into an `ExportRecord`: the metadata, an entry of one table, or a
    declaration, with exactly one payload, the index of the table it defines (if any), indices and
    counts in range, and ASCII decimal numerals. The first record is the metadata, given once, with

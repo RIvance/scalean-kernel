@@ -1,10 +1,41 @@
 package scalean.source.ndjson
 
-import com.github.plokhotnyuk.jsoniter_scala.core.{JsonReader, JsonValueCodec, JsonWriter}
-import com.github.plokhotnyuk.jsoniter_scala.macros.{CodecMakerConfig, JsonCodecMaker, named}
+import upickle.core.Abort
+import upickle.implicits.{allowUnknownKeys, key}
 
 import scalean.kernel.environment.{DefinitionSafety, QuotientKind}
 import scalean.kernel.term.BinderInfo
+import scalean.source.ndjson.ExportJson.Reader
+
+/**
+ * How export lines are decoded: by uPickle's derived readers, which reject fields a record does not
+ * have (except where a record says otherwise), and read numbers only from JSON integers, as the
+ * format writes them, never from strings.
+ */
+private[ndjson] object ExportJson extends upickle.AttributeTagged {
+  override def allowUnknownKeys: Boolean = false
+
+  /** A reader of JSON integers, of any size, as `of` makes them. */
+  final private class Integers[T](of: BigInt => Option[T]) extends SimpleReader[T] {
+    override def expectedMsg: String = "expected an integer"
+
+    override def visitInt32(value: Int, index: Int): T = number(BigInt(value))
+
+    override def visitInt64(value: Long, index: Int): T = number(BigInt(value))
+
+    override def visitUInt64(value: Long, index: Int): T = number(BigInt(java.lang.Long.toUnsignedString(value)))
+
+    override def visitFloat64StringParts(digits: CharSequence, decIndex: Int, expIndex: Int, index: Int): T = {
+      if decIndex == -1 && expIndex == -1 then number(BigInt(digits.toString)) else throw Abort(expectedMsg)
+    }
+
+    private def number(value: BigInt): T = of(value).getOrElse(throw Abort(s"$value is out of range"))
+  }
+
+  implicit override val LongReader: Reader[Long] = Integers(value => Option.when(value.isValidLong)(value.toLong))
+
+  implicit override val BigIntReader: Reader[BigInt] = Integers(Some(_))
+}
 
 /**
  * One line of a lean4export export as JSON: an optional index and one optional field per record
@@ -13,15 +44,15 @@ import scalean.kernel.term.BinderInfo
  */
 final private[ndjson] case class ExportLine(
   meta: Option[MetadataWire] = None,
-  @named("in") nameIndex: Option[Long] = None,
+  @key("in") nameIndex: Option[Long] = None,
   str: Option[NameStringWire] = None,
   num: Option[NameNumberWire] = None,
-  @named("il") levelIndex: Option[Long] = None,
+  @key("il") levelIndex: Option[Long] = None,
   succ: Option[Long] = None,
   max: Option[(Long, Long)] = None,
   imax: Option[(Long, Long)] = None,
   param: Option[Long] = None,
-  @named("ie") expressionIndex: Option[Long] = None,
+  @key("ie") expressionIndex: Option[Long] = None,
   bvar: Option[Long] = None,
   sort: Option[Long] = None,
   const: Option[ConstantWire] = None,
@@ -34,12 +65,12 @@ final private[ndjson] case class ExportLine(
   strVal: Option[String] = None,
   mdata: Option[AnnotationWire] = None,
   axiom: Option[AxiomWire] = None,
-  @named("def") definition: Option[DefinitionWire] = None,
-  @named("thm") theorem: Option[TheoremWire] = None,
+  @key("def") definition: Option[DefinitionWire] = None,
+  @key("thm") theorem: Option[TheoremWire] = None,
   opaque: Option[OpaqueWire] = None,
   quot: Option[QuotientWire] = None,
   inductive: Option[InductiveWire] = None
-) {
+) derives Reader {
 
   /** The payloads present in the line; a well-formed line has exactly one. */
   def payloads: List[Payload] = List(
@@ -134,89 +165,95 @@ private[ndjson] enum DeclarationPayload(val key: String) {
   case Inductive(wire: InductiveWire) extends DeclarationPayload("inductive")
 }
 
+/** The export's metadata, which is informational: fields it does not name are skipped. */
+@allowUnknownKeys(true)
 final private[ndjson] case class MetadataWire(
   exporter: Option[ToolWire] = None,
   lean: Option[ToolWire] = None,
   format: FormatWire
-)
+) derives Reader
 
-final private[ndjson] case class ToolWire(name: Option[String] = None, version: Option[String] = None)
+@allowUnknownKeys(true)
+final private[ndjson] case class ToolWire(name: Option[String] = None, version: Option[String] = None) derives Reader
 
-final private[ndjson] case class FormatWire(version: String)
+@allowUnknownKeys(true)
+final private[ndjson] case class FormatWire(version: String) derives Reader
 
-final private[ndjson] case class NameStringWire(pre: Long, str: String)
+final private[ndjson] case class NameStringWire(pre: Long, str: String) derives Reader
 
-final private[ndjson] case class NameNumberWire(pre: Long, i: BigInt)
+final private[ndjson] case class NameNumberWire(pre: Long, i: BigInt) derives Reader
 
-final private[ndjson] case class ConstantWire(name: Long, us: Vector[Long])
+final private[ndjson] case class ConstantWire(name: Long, us: Vector[Long]) derives Reader
 
-final private[ndjson] case class ApplicationWire(fn: Long, arg: Long)
+final private[ndjson] case class ApplicationWire(fn: Long, arg: Long) derives Reader
 
 final private[ndjson] case class BinderWire(
   name: Long,
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   body: Long,
   binderInfo: BinderInfoWire
-)
+) derives Reader
 
-final private[ndjson] case class LetWire(name: Long, @named("type") tpe: Long, value: Long, body: Long, nondep: Boolean)
+final private[ndjson] case class LetWire(name: Long, @key("type") tpe: Long, value: Long, body: Long, nondep: Boolean)
+  derives Reader
 
-final private[ndjson] case class ProjectionWire(typeName: Long, idx: Long, struct: Long)
+final private[ndjson] case class ProjectionWire(typeName: Long, idx: Long, struct: Long) derives Reader
 
 /** An `mdata` annotation; its key-value payload has no meaning for checking and is skipped. */
-final private[ndjson] case class AnnotationWire(expr: Long)
+@allowUnknownKeys(true)
+final private[ndjson] case class AnnotationWire(expr: Long) derives Reader
 
 final private[ndjson] case class AxiomWire(
   name: Long,
   levelParams: Vector[Long],
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   isUnsafe: Boolean
-)
+) derives Reader
 
 final private[ndjson] case class DefinitionWire(
   name: Long,
   levelParams: Vector[Long],
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   value: Long,
   hints: HintsWire,
   safety: SafetyWire,
   all: Vector[Long]
-)
+) derives Reader
 
 final private[ndjson] case class TheoremWire(
   name: Long,
   levelParams: Vector[Long],
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   value: Long,
   all: Vector[Long]
-)
+) derives Reader
 
 final private[ndjson] case class OpaqueWire(
   name: Long,
   levelParams: Vector[Long],
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   value: Long,
   isUnsafe: Boolean,
   all: Vector[Long]
-)
+) derives Reader
 
 final private[ndjson] case class QuotientWire(
   name: Long,
   levelParams: Vector[Long],
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   kind: QuotientKindWire
-)
+) derives Reader
 
 final private[ndjson] case class InductiveWire(
   types: Vector[InductiveTypeWire],
   ctors: Vector[ConstructorWire],
   recs: Vector[RecursorWire]
-)
+) derives Reader
 
 final private[ndjson] case class InductiveTypeWire(
   name: Long,
   levelParams: Vector[Long],
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   numParams: Long,
   numIndices: Long,
   all: Vector[Long],
@@ -225,23 +262,23 @@ final private[ndjson] case class InductiveTypeWire(
   isRec: Boolean,
   isUnsafe: Boolean,
   isReflexive: Boolean
-)
+) derives Reader
 
 final private[ndjson] case class ConstructorWire(
   name: Long,
   levelParams: Vector[Long],
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   induct: Long,
   cidx: Long,
   numParams: Long,
   numFields: Long,
   isUnsafe: Boolean
-)
+) derives Reader
 
 final private[ndjson] case class RecursorWire(
   name: Long,
   levelParams: Vector[Long],
-  @named("type") tpe: Long,
+  @key("type") tpe: Long,
   all: Vector[Long],
   numParams: Long,
   numIndices: Long,
@@ -250,9 +287,9 @@ final private[ndjson] case class RecursorWire(
   rules: Vector[RecursorRuleWire],
   k: Boolean,
   isUnsafe: Boolean
-)
+) derives Reader
 
-final private[ndjson] case class RecursorRuleWire(ctor: Long, nfields: Long, rhs: Long)
+final private[ndjson] case class RecursorRuleWire(ctor: Long, nfields: Long, rhs: Long) derives Reader
 
 /** The hints of a definition: the strings `"opaque"` and `"abbrev"`, or `{"regular": height}`. */
 private[ndjson] enum HintsWire {
@@ -260,18 +297,38 @@ private[ndjson] enum HintsWire {
   case Regular(height: Long)
 }
 
-private[ndjson] enum HintsKeyword {
-  @named("opaque") case Opaque
-  @named("abbrev") case Abbrev
+private[ndjson] object HintsWire {
+
+  /** Hints are a string or an object: the kind of JSON value chooses which derived reader decodes them. */
+  given Reader[HintsWire] = new ExportJson.SimpleReader[HintsWire] {
+    override def expectedMsg: String = "expected a hint keyword or an object with a regular height"
+
+    override def visitString(text: CharSequence, index: Int): HintsWire = {
+      HintsWire.Keyword(summon[Reader[HintsKeyword]].visitString(text, index))
+    }
+
+    override def visitObject(length: Int, jsonableKeys: Boolean, index: Int) = {
+      summon[Reader[RegularHintsWire]].map(hints => HintsWire.Regular(hints.regular)).visitObject(
+        length,
+        jsonableKeys,
+        index
+      )
+    }
+  }
 }
 
-final private[ndjson] case class RegularHintsWire(regular: Long)
+private[ndjson] enum HintsKeyword derives Reader {
+  @key("opaque") case Opaque
+  @key("abbrev") case Abbrev
+}
 
-private[ndjson] enum BinderInfoWire {
-  @named("default") case Default
-  @named("implicit") case Implicit
-  @named("strictImplicit") case StrictImplicit
-  @named("instImplicit") case InstanceImplicit
+final private[ndjson] case class RegularHintsWire(regular: Long) derives Reader
+
+private[ndjson] enum BinderInfoWire derives Reader {
+  @key("default") case Default
+  @key("implicit") case Implicit
+  @key("strictImplicit") case StrictImplicit
+  @key("instImplicit") case InstanceImplicit
 
   def value: BinderInfo = this match {
     case Default => BinderInfo.Default
@@ -281,10 +338,10 @@ private[ndjson] enum BinderInfoWire {
   }
 }
 
-private[ndjson] enum SafetyWire {
-  @named("safe") case Safe
-  @named("unsafe") case Unsafe
-  @named("partial") case Partial
+private[ndjson] enum SafetyWire derives Reader {
+  @key("safe") case Safe
+  @key("unsafe") case Unsafe
+  @key("partial") case Partial
 
   def value: DefinitionSafety = this match {
     case Safe => DefinitionSafety.Safe
@@ -293,11 +350,11 @@ private[ndjson] enum SafetyWire {
   }
 }
 
-private[ndjson] enum QuotientKindWire {
-  @named("type") case Type
-  @named("ctor") case Constructor
-  @named("lift") case Lift
-  @named("ind") case Induction
+private[ndjson] enum QuotientKindWire derives Reader {
+  @key("type") case Type
+  @key("ctor") case Constructor
+  @key("lift") case Lift
+  @key("ind") case Induction
 
   def value: QuotientKind = this match {
     case Type => QuotientKind.Type
@@ -305,47 +362,4 @@ private[ndjson] enum QuotientKindWire {
     case Lift => QuotientKind.Lift
     case Induction => QuotientKind.Induction
   }
-}
-
-private[ndjson] object ExportLine {
-  given metadataCodec: JsonValueCodec[MetadataWire] = JsonCodecMaker.make(CodecMakerConfig)
-
-  given annotationCodec: JsonValueCodec[AnnotationWire] = JsonCodecMaker.make(CodecMakerConfig)
-
-  given keywordCodec: JsonValueCodec[HintsKeyword] = JsonCodecMaker.make(
-    CodecMakerConfig.withDiscriminatorFieldName(None)
-  )
-
-  given binderInfoCodec: JsonValueCodec[BinderInfoWire] = JsonCodecMaker.make(
-    CodecMakerConfig.withDiscriminatorFieldName(None)
-  )
-
-  given safetyCodec: JsonValueCodec[SafetyWire] = JsonCodecMaker.make(CodecMakerConfig.withDiscriminatorFieldName(None))
-
-  given quotientKindCodec: JsonValueCodec[QuotientKindWire] = JsonCodecMaker.make(
-    CodecMakerConfig.withDiscriminatorFieldName(None)
-  )
-
-  given regularHintsCodec: JsonValueCodec[RegularHintsWire] = JsonCodecMaker.make(
-    CodecMakerConfig.withSkipUnexpectedFields(false)
-  )
-
-  /** Hints are a string or an object: the next token chooses which derived codec decodes them. */
-  given hintsCodec: JsonValueCodec[HintsWire] = new JsonValueCodec[HintsWire] {
-    val nullValue: HintsWire = null
-
-    def decodeValue(in: JsonReader, default: HintsWire): HintsWire = {
-      val isKeyword = in.isNextToken('"')
-      in.rollbackToken()
-      if isKeyword then HintsWire.Keyword(keywordCodec.decodeValue(in, keywordCodec.nullValue))
-      else HintsWire.Regular(regularHintsCodec.decodeValue(in, regularHintsCodec.nullValue).regular)
-    }
-
-    def encodeValue(value: HintsWire, out: JsonWriter): Unit = value match {
-      case HintsWire.Keyword(keyword) => keywordCodec.encodeValue(keyword, out)
-      case HintsWire.Regular(height) => regularHintsCodec.encodeValue(RegularHintsWire(height), out)
-    }
-  }
-
-  given lineCodec: JsonValueCodec[ExportLine] = JsonCodecMaker.make(CodecMakerConfig.withSkipUnexpectedFields(false))
 }
