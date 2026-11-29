@@ -33,6 +33,18 @@ final class ReductionSuite extends FunSuite, KernelAssertions {
           inductiveType("Box", prop, "Box.intro" -> pi("n", nat)(_ => pi("h", const("True"))(_ => const("Box"))))
         ),
         axiom("box", const("Box")),
+        inductive(
+          Nil,
+          2,
+          inductiveType(
+            "And",
+            pi("a", prop)(_ => pi("b", prop)(_ => prop)),
+            "And.intro" -> implicitPi("a", prop) { a =>
+              implicitPi("b", prop)(b => pi("left", a)(_ => pi("right", b)(_ => const("And")(a, b))))
+            }
+          )
+        ),
+        axiom("truths", const("And")(const("True"), const("True"))),
         axiom("P", arrow(nat, prop)),
         axiom("Q", arrow(bool, prop)),
         axiom("p₁₀₂₄", const("P")(natural(1024))),
@@ -143,6 +155,26 @@ final class ReductionSuite extends FunSuite, KernelAssertions {
     val proof =
       const("Box.rec")(lambda("b", const("Box"))(_ => truth), lambda("n", nat)(_ => lambda("h", truth)(h => h)))
     assertEquals(whnfOf(proof(const("box"))), proof(const("box")))
+  }
+
+  test("a proof of a proposition that eliminates into every sort is taken apart by its projections") {
+    // An opaque proof never reduces to a constructor; `casesOn` defined through the recursor, as
+    // older Lean versions generate it, must still compute on it.
+    val (truth, conjunction) = (const("True"), const("And")(const("True"), const("True")))
+    val bothCases = lambda("left", truth)(_ => lambda("right", truth)(_ => natural(1)))
+    val recursion = const("And.rec", one)(truth, truth, lambda("t", conjunction)(_ => nat), bothCases)
+    assertEquals(whnfOf(recursion(const("truths"))), natural(1))
+    assertConvertible(
+      recursion(const("truths")),
+      recursion(const("And.intro")(truth, truth, const("True.intro"), const("True.intro")))
+    )
+    val projected = const("And.rec", one)(
+      truth,
+      truth,
+      lambda("t", conjunction)(_ => truth),
+      lambda("left", truth)(left => lambda("right", truth)(_ => left))
+    )
+    assertEquals(whnfOf(projected(const("truths"))), Expr.Projection(name("And"), 0, const("truths")))
   }
 
   test("quotient eliminators compute on Quot.mk") {

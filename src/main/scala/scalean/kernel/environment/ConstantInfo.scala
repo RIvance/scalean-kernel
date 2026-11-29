@@ -1,5 +1,7 @@
 package scalean.kernel.environment
 
+import scala.annotation.tailrec
+
 import scalean.kernel.term.{Expr, Level, LevelSubstitution, Name}
 
 /** Which of two definitions conversion unfolds first. */
@@ -138,15 +140,32 @@ object ConstantInfo {
     def majorIndex: Int = recursor.parameterCount + recursor.motiveCount + recursor.minorCount + recursor.indexCount
 
     /** The inductive type of the major premise, read off the recursor's type. */
-    def majorInductive: Option[Name] = {
-      def domainAt(term: Expr, position: Int): Option[Expr] = (term, position) match {
-        case (Expr.Pi(_, domain, _, _), 0) => Some(domain)
-        case (Expr.Pi(_, _, body, _), _) => domainAt(body, position - 1)
-        case _ => None
-      }
-      domainAt(recursor.tpe, majorIndex).flatMap(_.headConstant).map(_.name)
+    def majorInductive: Option[Name] = domainAt(recursor.tpe, majorIndex).flatMap(_.headConstant).map(_.name)
+
+    /**
+     * Whether the recursor eliminates into every sort rather than only into `Prop`: its motives,
+     * the binders after the parameters, end in a sort that is not always zero.
+     */
+    def isLargeEliminating: Boolean = {
+      domainAt(recursor.tpe, recursor.parameterCount).flatMap(codomainSort).exists(!_.isAlwaysZero)
     }
 
     def ruleFor(constructor: Name): Option[RecursorRule] = recursor.rules.find(_.constructor == constructor)
+  }
+
+  /** The domain of the Π binder at `position`. */
+  @tailrec
+  private def domainAt(term: Expr, position: Int): Option[Expr] = (term, position) match {
+    case (Expr.Pi(_, domain, _, _), 0) => Some(domain)
+    case (Expr.Pi(_, _, body, _), _) => domainAt(body, position - 1)
+    case _ => None
+  }
+
+  /** The level of the sort a Π telescope ends in. */
+  @tailrec
+  private def codomainSort(term: Expr): Option[Level] = term match {
+    case Expr.Pi(_, _, body, _) => codomainSort(body)
+    case Expr.Sort(level) => Some(level)
+    case _ => None
   }
 }

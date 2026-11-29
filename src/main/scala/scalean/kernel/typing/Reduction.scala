@@ -244,15 +244,20 @@ trait Reduction { self: TypeChecker =>
   }
 
   /**
-   * Structure η on a major premise: a term of a non-recursive structure type that is not a
-   * proposition, and not a constructor application, becomes `mk p⃗ (e.0) … (e.(n−1))`.
+   * Structure η on a major premise: a term of a non-recursive structure type, not a constructor
+   * application, becomes `mk p⃗ (e.0) … (e.(n−1))` when the recursor eliminates into every sort.
+   * That holds for every type that is not a proposition. A proposition that eliminates into every
+   * sort has only proofs as fields, so the projections of a proof are proofs, and the expansion is
+   * a proof of the same proposition, equal to the major by proof irrelevance: an opaque proof is
+   * taken apart rather than left stuck. A proposition that eliminates only into `Prop` may have
+   * data fields, which cannot be projected out of a proof.
    */
   private def expandStructure(recursor: ConstantInfo.Recursor, major: Expr): Expr = {
     recursor.majorInductive match {
-      case Some(inductive) if environment.isStructureLike(inductive) && !isConstructorApplication(major) => {
+      case Some(inductive)
+      if recursor.isLargeEliminating && environment.isStructureLike(inductive) && !isConstructorApplication(major) => {
         val majorType = whnf(infer(major))
-        if majorType.head.isConstantOf(inductive) && !isProposition(majorType) then etaExpandStructure(majorType, major)
-        else major
+        if majorType.head.isConstantOf(inductive) then etaExpandStructure(majorType, major) else major
       }
       case _ => major
     }

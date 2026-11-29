@@ -376,8 +376,12 @@ Recursor reduction (`inductive_reduce_rec`):
    parameters of the major's type) when the constructor application's type equals the major's.
 3. The major premise is reduced to weak head normal form.
 4. A `Nat` literal becomes `Nat.zero` or `Nat.succ` of a literal; a string literal is expanded.
-5. Otherwise, structure η: a major premise that is no constructor application, of a
-   non-recursive structure type that is not a proposition, becomes `mk p⃗ (major.0) … (major.(n−1))`.
+5. Otherwise, structure η when the recursor eliminates into every sort: a major premise that is no
+   constructor application, of a non-recursive structure type, becomes
+   `mk p⃗ (major.0) … (major.(n−1))`. For a proposition this takes an opaque proof apart: its
+   fields are proofs, and the expansion equals the major by proof irrelevance. A proposition that
+   eliminates only into `Prop` is not expanded, since its data fields cannot be projected out of
+   a proof.
 6. The rule of the major's constructor applies: its right-hand side, instantiated with the
    recursor's universe levels, is applied to the parameters, motives and minor premises, then to
    the major's fields (its last `fieldCount` arguments), then to the arguments after the major.
@@ -625,6 +629,7 @@ them valid, so a result found in either mode is correct in both.
 | Area | Reference (v4.35) | scalean-kernel | Effect |
 |---|---|---|---|
 | Level order | normal forms compared syntactically | complete decision procedure (§4.4) | accepts more valid declarations |
+| Structure η in ι-reduction | no proposition is expanded | proofs of propositions that eliminate into every sort are expanded (§8), as later reference versions do | accepts more valid declarations: `casesOn` built from the recursor computes on opaque proofs |
 | Derived constants | constructors and recursors compared | also inductive types and quotient constants | stricter |
 | `pow`, `shiftLeft` on literals | refused when the second argument exceeds 32 bits | refused only when the result exceeds the size bound | accepts more |
 | Resource bounds | an error, that is a rejection | a decline | the verdict does not claim invalidity |
