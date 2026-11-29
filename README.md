@@ -14,12 +14,28 @@ the export.
 
 ## Building
 
-Requires JDK 21 and sbt (the build pins sbt 2.0.9 and Scala 3.8.4).
+The sbt build requires JDK 21 and sbt (the build pins sbt 2.0.9 and Scala 3.8.4).
 
 ```sh
 sbt compile
 sbt test
 sbt scalafmtCheckAll
+```
+
+A Gradle build compiles the same sources with the same options into a native executable, with
+GraalVM Native Image. It requires Gradle 9 and GraalVM, found through `GRAALVM_HOME`.
+
+```sh
+gradle test            # the test suites, through munit's JUnit runner
+gradle nativeCompile   # the executable build/native/nativeCompile/scalean
+```
+
+`flake.nix` provides a development shell with JDK 21, Gradle and sbt. `JAVA_HOME` is the JDK, which
+sbt and Gradle run on; `GRAALVM_HOME` is GraalVM, which only the native build uses:
+
+```sh
+nix develop
+nix develop --command gradle nativeCompile
 ```
 
 ## Usage
@@ -35,4 +51,11 @@ checker when it runs in the foreground:
 
 ```sh
 sbt --server "run -" < export.ndjson
+```
+
+The native executable takes the same arguments, reads the same input and gives the same output
+and exit codes:
+
+```sh
+build/native/nativeCompile/scalean [--nat-literal-limit BYTES] [--stack-size BYTES] [--verbose] FILE|-
 ```

@@ -2,6 +2,9 @@
 target/
 project/target/
 project/project/
+.gradle/
+build/
+result
 .bsp/
 .metals/
 .bloop/
