@@ -14,7 +14,7 @@ import scalean.kernel.environment.{
   Environment,
   ReducibilityHints
 }
-import scalean.kernel.semantic.{Entry, Env, Head, Thunk, Value}
+import scalean.kernel.semantic.{Entry, Env, Head, TermPairs, Thunk, Value}
 import scalean.kernel.term.{BinderInfo, Expr, Level, LocalSupply}
 import scalean.util.Result
 
@@ -113,6 +113,23 @@ final class ValueConversionSuite extends FunSuite {
       session.isDefEq(applied(session.delay(term, env)), applied(built))
     }
     assertEquals(compared, Result.Ok(true))
+  }
+
+  test("a pair of terms is found for any values of the same terms, in either order") {
+    val found = TestSession.run(context) { session =>
+      import session.given
+      val pairs = TermPairs()
+      val (one, seven) = (session.evaluate(succ(zero), Env.empty), session.evaluate(natural(7), Env.empty))
+      pairs.add(one, seven)
+      // The same terms, built as values from their parts rather than evaluated.
+      val builtOne = Value.Applied(Head.Constant(name("Nat.succ"), Nil), Vector(session.delay(zero, Env.empty)))
+      val builtSeven = Value.Lit(seven.term match {
+        case Expr.Lit(literal) => literal
+        case other => fail(s"7 evaluates to $other")
+      })
+      (pairs.contains(builtSeven, builtOne), pairs.contains(one, one), pairs.contains(seven, seven))
+    }
+    assertEquals(found, Result.Ok((true, false, false)))
   }
 
   test("quick check: binders are compared binder by binder, ignoring names, at one fresh variable") {

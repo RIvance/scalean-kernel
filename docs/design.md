@@ -63,7 +63,7 @@ configuration.
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `scalean.util` | `Result`, `Memo`, `MemoSet`, `IdentityKey`, `UnorderedPair`, `Duplicates`, `IndexTable` | — |
+| `scalean.util` | `Result`, `Memo`, `MemoSet`, `IdentityKey`, `Duplicates`, `IndexTable` | — |
 | `scalean.kernel.term` | Names, natural numbers, levels, literals, terms and their operations | `util` |
 | `scalean.kernel.environment` | Constants, declarations, the environment | `kernel.term` |
 | `scalean.kernel.contract` | What every kernel operation shares: `Admission`, `Admissibility`, `KernelError`, `KernelConfig`, `KernelScope` | `kernel.environment`, `kernel.term`, `util` |
@@ -496,9 +496,9 @@ eager `Nat` arithmetic. A K-like reduction whose major premise has a type such a
 eager flag holds for every comparison made during the query, performs it (§18).
 
 **Tables.** Pairs proven equal and failed comparisons of arguments are sets of unordered pairs
-owned by the session (§17), each side keyed by the term a value stands for (`SyntacticKey`:
-equal by `SyntacticEquality`, hashed by the structural hash), as the reference keys them by its
-terms. An equality proven once is found again for every value of the same terms, however they
+of terms owned by the session (§17), given as values (`TermPairs`: a pair is equal to a pair of
+values that stand for the same terms by `SyntacticEquality`, and hashed by their structural
+hashes), as the reference keys them by its terms. An equality proven once is found again for every value of the same terms, however they
 were built.
 
 ## 10. Values (`scalean.kernel.semantic`)
@@ -905,8 +905,8 @@ table of the session, dropped with it.
 | thunks of compound terms (`delayed`) | the session | occurrence (`Occurrence`) | evaluation reads only the term, the entries of its loose bound variables and the universe instantiation; this table shares one thunk between occurrences in different environments, which no single object can |
 | values of constants and recursor rules at given levels (`instances`, `ruleInstances`) | the session | constant and levels (and constructor) | an instance depends only on these and the session's environment; a head is made at each occurrence, so no object stands for a constant at given levels |
 | types of constants at given levels (`constantTypes`) | the session | constant and levels | likewise |
-| proven equalities (`provenEqual`) | the session | unordered pair of terms (`SyntacticKey`) | an equality depends only on the terms and the session's environment; a pair has no owner object |
-| failed argument comparisons in lazy δ (`unequalArguments`) | the session | unordered pair of terms (`SyntacticKey`) | only skips repeating a comparison that failed |
+| proven equalities (`provenEqual`) | the session | unordered pair of terms (`TermPairs`) | an equality depends only on the terms and the session's environment; a pair has no owner object |
+| failed argument comparisons in lazy δ (`unequalArguments`) | the session | unordered pair of terms (`TermPairs`) | only skips repeating a comparison that failed |
 
 A variable is made each time a session meets a local in a term; its type and definition are the
 thunks of the local's own terms, shared through `delayed`, and variables are equal iff their

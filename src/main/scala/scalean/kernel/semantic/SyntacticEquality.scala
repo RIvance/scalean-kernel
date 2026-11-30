@@ -216,17 +216,3 @@ object SyntacticEquality {
     }
   }
 }
-
-/**
- * A value as a key that stands for its term: keys are equal when their terms are alpha-equivalent
- * (`SyntacticEquality`), and hash by the terms' structural hashes. A fact about a term, keyed so,
- * is found again for every value of the same term, however it was built.
- */
-final class SyntacticKey(val value: Value) {
-  override def equals(other: Any): Boolean = other match {
-    case that: SyntacticKey => SyntacticEquality.equal(value, that.value)
-    case _ => false
-  }
-
-  override def hashCode: Int = java.lang.Long.hashCode(value.structuralHash)
-}

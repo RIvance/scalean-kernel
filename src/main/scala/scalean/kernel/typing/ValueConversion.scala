@@ -3,9 +3,8 @@ package scalean.kernel.typing
 import scala.annotation.tailrec
 
 import scalean.kernel.environment.{ReducibilityHints, UnfoldingOrder}
-import scalean.kernel.semantic.{Closure, Entry, Env, Head, Origin, SyntacticEquality, SyntacticKey, Thunk, Value}
+import scalean.kernel.semantic.{Closure, Entry, Env, Head, Origin, SyntacticEquality, TermPairs, Thunk, Value}
 import scalean.kernel.term.{BinderInfo, Expr, KnownNames, Level, LevelOrder, Literal, Name}
-import scalean.util.{MemoSet, UnorderedPair}
 
 /** How conversion treats literal arithmetic and `Bool.true` reflection on terms with free variables. */
 enum ConversionMode {
@@ -35,17 +34,13 @@ trait ValueConversion { self: Session =>
 
   /**
    * Pairs of terms proven equal, and pairs of applications of one definition whose arguments were
-   * found unequal, each side keyed by the term a value stands for (`SyntacticKey`), as the
-   * reference keys them by its terms. An equality depends only on the terms and the session's
-   * environment, so it holds whenever it was found, for every value of the same terms; the second
-   * table only skips repeating a comparison that failed, as the reference's failure cache does.
+   * found unequal (`TermPairs`), as the reference keys them by its terms. An equality depends only
+   * on the terms and the session's environment, so it holds whenever it was found, for every value
+   * of the same terms; the second set only skips repeating a comparison that failed, as the
+   * reference's failure cache does.
    */
-  private val provenEqual = MemoSet[UnorderedPair[SyntacticKey]]()
-  private val unequalArguments = MemoSet[UnorderedPair[SyntacticKey]]()
-
-  private def pair(left: Value, right: Value): UnorderedPair[SyntacticKey] = {
-    UnorderedPair(SyntacticKey(left), SyntacticKey(right))
-  }
+  private val provenEqual = TermPairs()
+  private val unequalArguments = TermPairs()
 
   /** The η-expansion of a function `f` bound by `#1`: `fun x => f x`, whose binder is `#0`. */
   private val appliedToBinder = Expr.App(Expr.BVar(1), Expr.BVar(0))
@@ -72,7 +67,7 @@ trait ValueConversion { self: Session =>
   private def isDefEq(left: Thunk, right: Thunk, mode: ConversionMode): Boolean = {
     SyntacticEquality.equal(left, right) || {
       val equal = isDefEqValues(left, right, mode)
-      if equal && (left.force ne right.force) then provenEqual.add(pair(left.force, right.force))
+      if equal && (left.force ne right.force) then provenEqual.add(left.force, right.force)
       equal
     }
   }
@@ -96,7 +91,7 @@ trait ValueConversion { self: Session =>
 
   /** The same terms, earlier proofs, and the cases decided by their shape. */
   private def quickIsDefEq(left: Value, right: Value, mode: ConversionMode): Outcome = {
-    if SyntacticEquality.equal(left, right) || provenEqual.contains(pair(left, right)) then {
+    if SyntacticEquality.equal(left, right) || provenEqual.contains(left, right) then {
       Outcome.Equal
     } else {
       (left, right) match {
@@ -310,13 +305,12 @@ trait ValueConversion { self: Session =>
         Value.Applied(Head.Constant(rightName, rightLevels), rightArguments),
         ReducibilityHints.Regular(_)
       ) if leftName == rightName && leftArguments.nonEmpty && rightArguments.nonEmpty => {
-        val compared = pair(left, right)
-        !unequalArguments.contains(compared) && {
+        !unequalArguments.contains(left, right) && {
           val equal =
             levelsEquivalent(leftLevels, rightLevels) &&
             leftArguments.size == rightArguments.size &&
             leftArguments.indices.reverse.forall(index => isDefEq(leftArguments(index), rightArguments(index), mode))
-          if !equal then unequalArguments.add(compared)
+          if !equal then unequalArguments.add(left, right)
           equal
         }
       }
