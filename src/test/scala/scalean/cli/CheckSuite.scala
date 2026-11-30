@@ -1,5 +1,6 @@
 package scalean.cli
 
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 
@@ -7,6 +8,8 @@ import scala.jdk.CollectionConverters.*
 
 import munit.FunSuite
 
+import scalean.kernel.term.Name
+import scalean.replay.ReplayError
 import scalean.util.Result
 
 /** Verdicts of whole checks, from small exports written to temporary files. */
@@ -85,7 +88,16 @@ final class CheckSuite extends FunSuite {
     )
     val lines = ((header +: tables) :+ identity) ++ chain :+ axiomA(depth + 3)
     assertEquals(verdict(lines), Verdict.Accepted)
-    assertEquals(verdict(lines, "--stack-size", (1 << 18).toString), Verdict.InternalError)
+    val reported = ByteArrayOutputStream()
+    val overflowed = Console.withErr(reported)(verdict(lines, "--stack-size", (1 << 18).toString))
+    assertEquals(overflowed, Verdict.InternalError)
+    assertEquals(reported.toString(StandardCharsets.UTF_8).trim, s"A: ${Diagnostics.describe(StackOverflowError())}")
+  }
+
+  test("a check that exhausts the memory is an internal error, reported under its declaration's name") {
+    val crash = ReplayError.Crashed(Name.of("Huge"), OutOfMemoryError())
+    assertEquals(Verdict.of(crash), Verdict.InternalError)
+    assertEquals(Diagnostics.describe(crash), "Huge: the checker exhausted its memory")
   }
 
   test("the command line takes options and one input") {

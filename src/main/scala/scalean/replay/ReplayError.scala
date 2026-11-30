@@ -31,6 +31,9 @@ enum ReplayError {
   case NonCanonicalQuotient(constant: Name)
   case InvalidStream(problem: StreamProblem)
 
+  /** Checking the declaration threw: it exhausted the memory or its thread's stack, or broke an invariant. */
+  case Crashed(declaration: Name, failure: Throwable)
+
   /** Whether the replay stopped at a configured bound rather than at an invalid declaration. */
   def isResourceLimit: Boolean = this match {
     case Rejected(_, error) => error.isResourceLimit

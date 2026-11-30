@@ -53,7 +53,6 @@ final class Replay(config: KernelConfig, parallelism: Parallelism) {
           Result.Ok(ReplaySummary(provenance, declarations, reader.history.constantCount))
         }
         case Conclusion.Failed(error) => Result.Err(error)
-        case Conclusion.Crashed(failure) => throw failure
       }
     }
 

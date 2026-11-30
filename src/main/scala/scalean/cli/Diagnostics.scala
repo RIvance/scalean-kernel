@@ -20,6 +20,7 @@ object Diagnostics {
     case ReplayError.NotExported(constant) => s"$constant: derived by the kernel, but missing from the export"
     case ReplayError.NonCanonicalQuotient(constant) => s"$constant: not the kernel's quotient constant"
     case ReplayError.InvalidStream(problem) => s"invalid declaration stream: ${problem.describe}"
+    case ReplayError.Crashed(declaration, failure) => s"$declaration: ${describe(failure)}"
   }
 
   def describe(error: SourceError): String = error match {

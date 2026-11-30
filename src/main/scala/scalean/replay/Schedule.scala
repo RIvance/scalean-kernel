@@ -57,9 +57,6 @@ private[replay] object DependencyGraph {
 private[replay] enum Conclusion {
   case Accepted(provenance: Provenance, declarations: Long)
   case Failed(error: ReplayError | SourceError)
-
-  /** A check threw; the throwable is the check's own. */
-  case Crashed(failure: Throwable)
 }
 
 /**
@@ -127,8 +124,14 @@ final private[replay] case class Schedule private (
       }
       case _ if outcome.isMemoryExhaustion && !alone => stopped.copy(exclusive = true, ready = ready + position).started
       case NodeOutcome.Failed(error) => stopped.concludedAt(position, Conclusion.Failed(error))
-      case NodeOutcome.Crashed(failure) => stopped.concludedAt(position, Conclusion.Crashed(failure))
+      case NodeOutcome.Crashed(failure) => stopped.concludedAt(position, Conclusion.Failed(crash(position, failure)))
     }
+  }
+
+  /** The failure of a check that threw, under the name of the declaration it checked. */
+  private def crash(position: Int, failure: Throwable): ReplayError = unfinished(position).task.admitted match {
+    case Some(declaration) => ReplayError.Crashed(declaration.displayName, failure)
+    case None => throw IllegalStateException(s"the node at $position rejects when read, but was checked")
   }
 
   /** The end of the source: its provenance, or the failure that ended it after the nodes read. */

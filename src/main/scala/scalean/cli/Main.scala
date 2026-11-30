@@ -17,8 +17,12 @@ enum Verdict(val label: String, val exitCode: Int) {
 
 object Verdict {
 
-  /** A failure declines when it reflects a configured bound or an unsupported format; otherwise it rejects. */
+  /**
+   * A crashed check is an internal error; a failure declines when it reflects a configured bound or
+   * an unsupported format; otherwise it rejects.
+   */
   def of(failure: ReplayError | SourceError): Verdict = failure match {
+    case ReplayError.Crashed(_, _) => InternalError
     case error: ReplayError => if error.isResourceLimit then Declined else Rejected
     case SourceError.UnsupportedFormat(_) => Declined
     case _: SourceError => Rejected

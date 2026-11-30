@@ -30,6 +30,14 @@ private[replay] enum ReplayTask {
   /** A problem of the declaration stream, found when the node was read. */
   case Reject(error: ReplayError)
 
+  /** The declaration the node admits; a node that rejects is concluded when it is read and admits none. */
+  def admitted: Option[Declaration] = this match {
+    case Admit(declaration) => Some(declaration)
+    case AdmitBlock(declaration, _) => Some(declaration)
+    case DeclareQuotient(_) => Some(Declaration.QuotientDeclaration)
+    case Reject(_) => None
+  }
+
   /** The constants the node declares, as exported. */
   def constants: Vector[ConstantInfo] = this match {
     case Admit(declaration) => declaration.statedConstants.toVector

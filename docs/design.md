@@ -836,7 +836,8 @@ returns. Reading overlaps checking, and the source's tables are dropped when its
 
 `ReplayError` keeps causes apart: a kernel error with its declaration, a derived constant that
 differs (with the differing fields), a derived constant that is unexpected or missing, a
-non-canonical quotient constant, or a problem of the declaration stream.
+non-canonical quotient constant, a problem of the declaration stream, or a check that threw (it
+exhausted the memory or its stack, or broke an invariant) with the declaration it checked.
 
 ## 16. Command line (`scalean.cli`)
 
@@ -849,7 +850,7 @@ scalean-kernel [--nat-literal-limit BYTES] [--stack-size BYTES] [--jobs N] [--ve
 | accepted | 0 |
 | rejected: a kernel or replay error, or an invalid export | 1 |
 | declined: an unsupported format version or a reached resource bound | 2 |
-| error: a violated internal invariant or exhausted memory or stack | 3 |
+| error: a violated internal invariant or exhausted memory or stack, with the declaration being checked | 3 |
 
 An invalid command line exits with 64, distinct from every verdict, after its problem and a hint
 on standard error; `--help` prints the usage text and exits with 0. picocli parses the command line

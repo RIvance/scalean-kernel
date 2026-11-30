@@ -6,8 +6,8 @@ import scala.util.Random
 import munit.ScalaCheckSuite
 import org.scalacheck.{Gen, Prop}
 
-import scalean.kernel.environment.Declaration
-import scalean.kernel.term.Name
+import scalean.kernel.environment.{ConstantInfo, ConstantVal, Declaration}
+import scalean.kernel.term.{Expr, Name}
 import scalean.source.{Provenance, SourceError}
 import scalean.util.Result
 
@@ -59,7 +59,9 @@ final class ScheduleSuite extends ScalaCheckSuite {
           outcome(position, kind, alone = true) match {
             case NodeOutcome.Verified => None
             case NodeOutcome.Failed(error) => Some(Conclusion.Failed(error))
-            case NodeOutcome.Crashed(crash) => Some(Conclusion.Crashed(crash))
+            case NodeOutcome.Crashed(crash) => {
+              Some(Conclusion.Failed(ReplayError.Crashed(Declaration.QuotientDeclaration.displayName, crash)))
+            }
           }
         }
       }
@@ -188,5 +190,13 @@ final class ScheduleSuite extends ScalaCheckSuite {
     assertEquals(again, Vector.empty)
     val (_, alone) = retrying.checked(1, NodeOutcome.Verified)
     assertEquals(alone.map(_.position), Vector(0))
+  }
+
+  test("a check that exhausts memory alone fails under the name of its declaration") {
+    val axiom = Declaration.AxiomDeclaration(ConstantInfo.Axiom(ConstantVal(Name.of("Huge"), Nil, Expr.prop), false))
+    val (running, _) = Schedule.start(1).read(ReplayNode(0, ReplayTask.Admit(axiom), Set.empty))
+    val exhausted = OutOfMemoryError()
+    val (concluded, _) = running.checked(0, NodeOutcome.Crashed(exhausted))
+    assertEquals(concluded.conclusion, Some(Conclusion.Failed(ReplayError.Crashed(Name.of("Huge"), exhausted))))
   }
 }
