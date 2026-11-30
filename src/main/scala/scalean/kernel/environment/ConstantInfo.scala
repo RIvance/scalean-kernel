@@ -55,7 +55,13 @@ enum QuotientKind {
 final case class ConstantVal(name: Name, levelParams: List[Name], tpe: Expr)
 
 /** How a recursor reduces on one constructor: `rhs` applied to parameters, motives, minors and fields. */
-final case class RecursorRule(constructor: Name, fieldCount: Int, rhs: Expr)
+final case class RecursorRule(constructor: Name, fieldCount: Int, rhs: Expr) {
+
+  /** The fields of an application of the rule's constructor: its last `fieldCount` arguments, if it has them. */
+  def fieldsOf[A](arguments: Vector[A]): Option[Vector[A]] = {
+    Option.when(fieldCount <= arguments.size)(arguments.takeRight(fieldCount))
+  }
+}
 
 /**
  * What δ-reduction unfolds a constant to: its value over the constant's universe parameters, and

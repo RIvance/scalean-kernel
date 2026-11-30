@@ -279,6 +279,12 @@ constants and axioms never unfold. Reducibility hints order unfolding
 (`ReducibilityHints.unfoldingOrder`): abbreviations first, opaque hints (theorems among them)
 last, the greater height first among regular definitions, both sides for equal hints.
 
+The arguments of an application of a recursor, a constructor or an inductive type are read by
+the parts of the constant's telescope: `RecursorArguments` gives the parameters, motives and minor
+premises, the major premise, and whether the application ends with it; `ConstructorArguments` the
+parameters and fields; `InductiveArguments` the parameters and whether the indices follow. A
+recursor rule gives the fields of an application of its constructor (`RecursorRule.fieldsOf`).
+
 An `EnvironmentHistory` holds the constants of a sequence of declarations in one persistent map,
 each with the position of the declaration that introduced it. `before(position)` is an
 `Environment`: the constants of the declarations before `position`, without a copy. A constant

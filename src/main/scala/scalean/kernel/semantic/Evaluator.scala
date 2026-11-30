@@ -3,7 +3,13 @@ package scalean.kernel.semantic
 import scala.annotation.tailrec
 
 import scalean.kernel.contract.{KernelConfig, KernelError, KernelScope, ResourceLimit}
-import scalean.kernel.environment.{ConstantInfo, Environment}
+import scalean.kernel.environment.{
+  ConstantInfo,
+  ConstructorArguments,
+  Environment,
+  InductiveArguments,
+  RecursorArguments
+}
 import scalean.kernel.quotient.{Quotient, QuotientElimination}
 import scalean.kernel.term.{
   BinderInfo, Expr, KnownNames, Level, LevelSubstitution, Literal, Local, LocalSupply, Name, Natural
@@ -180,7 +186,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     constructed match {
       case Value.Applied(Head.Constant(name, _), arguments) => {
         environment.constructor(name).filter(_.inductive == structure).flatMap { constructor =>
-          arguments.lift(constructor.parameterCount + field)
+          ConstructorArguments(constructor, arguments).field(field)
         }
       }
       case _ => None
@@ -206,7 +212,8 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   private def eliminated(name: Name, levels: List[Level], arguments: Vector[Thunk]): Option[Value] = {
     environment.recursor(name) match {
       case Some(recursor) if recursor.levelParams.length == levels.length => {
-        if arguments.size == recursor.majorIndex + 1 then reduceRecursor(recursor, levels, arguments) else None
+        val application = RecursorArguments(recursor, arguments)
+        if application.isSaturated then reduceRecursor(application, levels) else None
       }
       case _ => {
         Quotient.eliminationOf(name).filter(_ => environment.isQuotientDeclared).flatMap { elimination =>
@@ -216,19 +223,19 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     }
   }
 
-  private def reduceRecursor(
-    recursor: ConstantInfo.Recursor,
-    levels: List[Level],
-    arguments: Vector[Thunk]
-  ): Option[Value] = {
-    constructorForm(recursor, arguments(recursor.majorIndex)) match {
-      case Value.Applied(Head.Constant(constructor, _), fields) => {
-        recursor.ruleFor(constructor).filter(_.fieldCount <= fields.size).map { rule =>
+  /** ι: the rule of the major premise's constructor, applied to the parameters, motives, minor premises and fields. */
+  private def reduceRecursor(application: RecursorArguments[Thunk], levels: List[Level]): Option[Value] = {
+    val recursor = application.recursor
+    constructorForm(recursor, application.major) match {
+      case Value.Applied(Head.Constant(constructor, _), constructed) => {
+        for {
+          rule <- recursor.ruleFor(constructor)
+          fields <- rule.fieldsOf(constructed)
+        } yield {
           val rhs = ruleInstances((recursor.name, levels, constructor)) {
             evaluate(rule.rhs, Env.at(LevelSubstitution.of(recursor.levelParams, levels)))
           }
-          val prefix = recursor.parameterCount + recursor.motiveCount + recursor.minorCount
-          (arguments.take(prefix) ++ fields.takeRight(rule.fieldCount)).foldLeft(rhs)(apply)
+          (application.beforeIndices ++ fields).foldLeft(rhs)(apply)
         }
       }
       case _ => None
@@ -254,8 +261,10 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     val majorType = major.tpe.whnf
     val candidate = majorType match {
       case Value.Applied(Head.Constant(name, levels), arguments) if recursor.majorInductive.contains(name) => {
-        environment.inductive(name).flatMap(_.constructors.headOption).map { constructor =>
-          Value.Applied(Head.Constant(constructor, levels), arguments.take(recursor.parameterCount))
+        environment.inductive(name).flatMap { inductive =>
+          inductive.constructors.headOption.map { constructor =>
+            Value.Applied(Head.Constant(constructor, levels), InductiveArguments(inductive, arguments).parameters)
+          }
         }
       }
       case _ => None
@@ -273,8 +282,8 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
       case Some(inductive)
       if recursor.isLargeEliminating && environment.isStructureLike(inductive) && !isConstructorApplication(major) => {
         major.tpe.whnf match {
-          case Value.Applied(Head.Constant(name, levels), parameters) if name == inductive => {
-            etaExpanded(Thunk.ready(major), inductive, levels, parameters).getOrElse(major)
+          case Value.Applied(Head.Constant(name, levels), typeArguments) if name == inductive => {
+            etaExpanded(Thunk.ready(major), inductive, levels, typeArguments).getOrElse(major)
           }
           case _ => major
         }
@@ -283,18 +292,23 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     }
   }
 
+  /** `mk p⃗ (major.0) … (major.(n−1))`, with the parameters of the major premise's type. */
   private def etaExpanded(
     major: Thunk,
     inductive: Name,
     levels: List[Level],
-    parameters: Vector[Thunk]
+    typeArguments: Vector[Thunk]
   ): Option[Value] = {
     for {
-      constructorName <- environment.inductive(inductive).flatMap(_.constructors.headOption)
+      structure <- environment.inductive(inductive)
+      constructorName <- structure.constructors.headOption
       constructor <- environment.constructor(constructorName)
     } yield {
       val fields = (0 until constructor.fieldCount).map(field => Thunk.ready(project(major, inductive, field)))
-      Value.Applied(Head.Constant(constructorName, levels), parameters.take(constructor.parameterCount) ++ fields)
+      Value.Applied(
+        Head.Constant(constructorName, levels),
+        InductiveArguments(structure, typeArguments).parameters ++ fields
+      )
     }
   }
 

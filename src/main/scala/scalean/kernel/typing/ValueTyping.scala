@@ -1,7 +1,7 @@
 package scalean.kernel.typing
 
 import scalean.kernel.contract.{KernelError, ProjectionError}
-import scalean.kernel.environment.ConstantInfo
+import scalean.kernel.environment.{ConstantInfo, InductiveArguments}
 import scalean.kernel.semantic.{Closure, Entry, Env, Head, Readback, Thunk, Value, Variable}
 import scalean.kernel.term.{Expr, Level, LevelSubstitution, Name}
 import scalean.util.Memo
@@ -125,8 +125,9 @@ trait ValueTyping { self: Session =>
     }
     if structure != structureName then invalid(ProjectionError.StructureMismatch(structureName, structure))
     val inductive = environment.inductive(structure).getOrElse(notAStructure)
+    val application = InductiveArguments(inductive, arguments)
     val constructorName = inductive.constructors match {
-      case List(single) if arguments.size == inductive.parameterCount + inductive.indexCount => single
+      case List(single) if application.isComplete => single
       case _ => notAStructure
     }
     val constructor = environment.find(constructorName).getOrElse(fail(KernelError.UnknownConstant(constructorName)))
@@ -134,7 +135,7 @@ trait ValueTyping { self: Session =>
       case Value.Pi(_, domain, codomain, _) => (domain, codomain)
       case _ => invalid(ProjectionError.FieldIndexOutOfRange(fieldIndex))
     }
-    val afterParameters = arguments.take(inductive.parameterCount).foldLeft(constantType(constructor, levels)) {
+    val afterParameters = application.parameters.foldLeft(constantType(constructor, levels)) {
       (tpe, parameter) =>
         tpe.whnf match {
           case Value.Pi(_, _, codomain, _) => instance(codomain, parameter)

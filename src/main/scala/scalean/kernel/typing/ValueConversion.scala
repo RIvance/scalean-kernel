@@ -2,7 +2,7 @@ package scalean.kernel.typing
 
 import scala.annotation.tailrec
 
-import scalean.kernel.environment.{ReducibilityHints, UnfoldingOrder}
+import scalean.kernel.environment.{ConstructorArguments, ReducibilityHints, UnfoldingOrder}
 import scalean.kernel.semantic.{Closure, Entry, Env, Head, Origin, SyntacticEquality, TermPairs, Thunk, Value}
 import scalean.kernel.term.{BinderInfo, Expr, KnownNames, Level, LevelOrder, Literal, Name}
 
@@ -427,12 +427,12 @@ trait ValueConversion { self: Session =>
   private def structureEtaEqual(value: Value, constructed: Value, mode: ConversionMode): Boolean = constructed match {
     case Value.Applied(Head.Constant(name, _), arguments) => {
       environment.constructor(name).exists { constructor =>
-        arguments.size == constructor.parameterCount + constructor.fieldCount &&
+        val application = ConstructorArguments(constructor, arguments)
+        application.isComplete &&
         environment.isStructureLike(constructor.inductive) &&
         isDefEq(Thunk.ready(value.tpe), Thunk.ready(constructed.tpe), mode) &&
-        (0 until constructor.fieldCount).forall { field =>
-          val projected = delayProjection(Thunk.ready(value), constructor.inductive, field)
-          isDefEq(projected, arguments(constructor.parameterCount + field), mode)
+        application.fields.zipWithIndex.forall { (fieldValue, field) =>
+          isDefEq(delayProjection(Thunk.ready(value), constructor.inductive, field), fieldValue, mode)
         }
       }
     }
