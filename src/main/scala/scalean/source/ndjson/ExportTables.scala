@@ -1,11 +1,9 @@
 package scalean.source.ndjson
 
-import scala.collection.immutable.LongMap
-
 import scalean.kernel.environment.{ConstantInfo, ConstantVal, RecursorRule}
 import scalean.kernel.term.{Expr, Level, Literal, Name}
 import scalean.source.SourceDeclaration
-import scalean.util.Result
+import scalean.util.{IndexTable, Result}
 
 /**
  * The name, level and expression tables of an export after some prefix of its lines. Each index
@@ -14,9 +12,9 @@ import scalean.util.Result
  * export does.
  */
 final private[ndjson] case class ExportTables(
-  names: LongMap[Name],
-  levels: LongMap[Level],
-  expressions: LongMap[Expr]
+  names: IndexTable[Name],
+  levels: IndexTable[Level],
+  expressions: IndexTable[Expr]
 ) {
 
   /** The tables extended by the entry a line defines. */
@@ -48,14 +46,20 @@ final private[ndjson] case class ExportTables(
   def resolve(declaration: DeclarationRecord, line: Long): Checked[SourceDeclaration] =
     Resolution(line).declaration(declaration)
 
-  private def defined[T](table: LongMap[T], kind: TableKind, index: Long, value: T, line: Long): Checked[LongMap[T]] = {
-    if table.contains(index) then invalid(NdjsonProblem.DuplicateDefinition(line, kind, index))
-    else Result.Ok(table.updated(index, value))
+  private def defined[T](
+    table: IndexTable[T],
+    kind: TableKind,
+    index: Long,
+    value: T,
+    line: Long
+  ): Checked[IndexTable[T]] = table.define(index, value) match {
+    case Result.Ok(extended) => Result.Ok(extended)
+    case Result.Err(IndexTable.AlreadyDefined(_)) => invalid(NdjsonProblem.DuplicateDefinition(line, kind, index))
   }
 
   /** Resolution of the references of the record on one line. */
   final private case class Resolution(line: Long) {
-    private def lookup[T](table: LongMap[T], kind: TableKind, index: Long): Checked[T] = {
+    private def lookup[T](table: IndexTable[T], kind: TableKind, index: Long): Checked[T] = {
       table.get(index).fold(invalid(NdjsonProblem.UndefinedReference(line, kind, index)))(Result.Ok(_))
     }
 
@@ -228,5 +232,5 @@ final private[ndjson] case class ExportTables(
 }
 
 private[ndjson] object ExportTables {
-  val initial: ExportTables = ExportTables(LongMap(0L -> Name.Anonymous), LongMap(0L -> Level.Zero), LongMap.empty)
+  val initial: ExportTables = ExportTables(IndexTable(Name.Anonymous), IndexTable(Level.Zero), IndexTable.empty)
 }

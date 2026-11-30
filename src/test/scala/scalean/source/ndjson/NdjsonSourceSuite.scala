@@ -121,6 +121,13 @@ final class NdjsonSourceSuite extends FunSuite {
       read(meta, """{"il":0,"succ":0}"""),
       problem(NdjsonProblem.DuplicateDefinition(2, TableKind.Level, 0))
     )
+    val ahead = """{"ie":2,"sort":0}"""
+    assertEquals(read(meta, ahead, ahead), problem(NdjsonProblem.DuplicateDefinition(3, TableKind.Expression, 2)))
+    val below = List("""{"ie":0,"sort":0}""", """{"ie":1,"sort":0}""")
+    assertEquals(
+      read((meta +: ahead +: below :+ ahead)*),
+      problem(NdjsonProblem.DuplicateDefinition(5, TableKind.Expression, 2))
+    )
   }
 
   test("other format versions are unsupported") {

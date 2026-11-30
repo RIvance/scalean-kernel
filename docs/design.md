@@ -63,7 +63,7 @@ configuration.
 
 | Package | Responsibility | Depends on |
 |---|---|---|
-| `scalean.util` | `Result`, `Memo`, `MemoSet`, `IdentityKey`, `UnorderedPair`, `Duplicates` | — |
+| `scalean.util` | `Result`, `Memo`, `MemoSet`, `IdentityKey`, `UnorderedPair`, `Duplicates`, `IndexTable` | — |
 | `scalean.kernel.term` | Names, natural numbers, levels, literals, terms and their operations | `util` |
 | `scalean.kernel.environment` | Constants, declarations, the environment | `kernel.term` |
 | `scalean.kernel.contract` | What every kernel operation shares: `Admission`, `Admissibility`, `KernelError`, `KernelConfig`, `KernelScope` | `kernel.environment`, `kernel.term`, `util` |
@@ -760,10 +760,12 @@ value:
    counts in range, and ASCII decimal numerals. The first record is the metadata, given once, with
    the supported format version.
 3. Resolution looks the record's references up in the tables of the lines before it: immutable
-   maps from index to name, level and expression, extended by entry records and threaded through
-   the fold. Name 0 is the anonymous name and level 0 is `zero`; every other index is defined once
-   and before use, in any order. Expressions refer to the tables' values, so resolved terms share
-   as the export does.
+   tables from index to name, level and expression (`IndexTable`), extended by entry records and
+   threaded through the fold. Name 0 is the anonymous name and level 0 is `zero`; every other index
+   is defined once and before use, in any order and with gaps. A table takes a few bytes per index
+   defined in increasing order, as exports define them, and more for an index defined before an
+   index below it, until that one is defined. Expressions refer to the tables' values, so resolved
+   terms share as the export does.
 
 `mdata` annotations and the `nondep` flag of `let` have no meaning for checking and are dropped.
 
