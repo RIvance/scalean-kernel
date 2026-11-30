@@ -3,8 +3,8 @@ package scalean.kernel.typing
 import scala.annotation.tailrec
 
 import scalean.kernel.environment.{ConstructorArguments, ReducibilityHints, UnfoldingOrder}
-import scalean.kernel.semantic.{Closure, Entry, Env, Head, Origin, SyntacticEquality, TermPairs, Thunk, Value}
-import scalean.kernel.term.{BinderInfo, Expr, KnownNames, Level, LevelOrder, Literal, Name}
+import scalean.kernel.semantic.{Closure, Env, Head, Origin, SyntacticEquality, TermPairs, Thunk, Value}
+import scalean.kernel.term.{BinderInfo, KnownNames, Level, LevelOrder, Literal, Name}
 
 /** How conversion treats literal arithmetic and `Bool.true` reflection on terms with free variables. */
 enum ConversionMode {
@@ -41,9 +41,6 @@ trait ValueConversion { self: Session =>
    */
   private val provenEqual = TermPairs()
   private val unequalArguments = TermPairs()
-
-  /** The η-expansion of a function `f` bound by `#1`: `fun x => f x`, whose binder is `#0`. */
-  private val appliedToBinder = Expr.App(Expr.BVar(1), Expr.BVar(0))
 
   /** Definitional equality of two well-typed values in standard mode. */
   def isDefEq(left: Value, right: Value): Boolean = convertible(left, right, ConversionMode.Standard)
@@ -410,8 +407,11 @@ trait ValueConversion { self: Session =>
     case (_: Value.Lambda, _) if !other.isInstanceOf[Value.Lambda] => {
       other.tpe.whnf match {
         case Value.Pi(name, domain, _, info) => {
-          val body = Closure.Body(Env.empty :+ Entry.Untyped(Thunk.ready(other)), appliedToBinder)
-          isDefEq(Thunk.ready(lambda), Thunk.ready(Value.Lambda(name, domain, body, info)), mode)
+          isDefEq(
+            Thunk.ready(lambda),
+            Thunk.ready(Value.Lambda(name, domain, Closure.etaOf(Thunk.ready(other)), info)),
+            mode
+          )
         }
         case _ => false
       }

@@ -478,8 +478,8 @@ thunks, and comparisons of arguments, domains and bodies are made on thunks for 
    constructor applications.
 7. **`whnfCoreFull`** on both sides; if either changes, the comparison starts over.
 8. **Remaining rules**: congruence, whose heads compare as values; η, comparing the λ with
-   `fun x => f x`, a closure over the other side `f`; structure η, comparing the constructor's
-   fields with projections of the other side, delayed; a string literal against
+   `fun x => f x`, a closure over the other side `f` (`Closure.etaOf`); structure η, comparing the
+   constructor's fields with projections of the other side, delayed; a string literal against
    `String.ofList`; unit-like types. Otherwise the values are not equal.
 
 **Free variables.** Reflection and the `Nat` extension apply only to terms without free variables

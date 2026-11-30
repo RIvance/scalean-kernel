@@ -192,6 +192,15 @@ enum Closure {
   }
 }
 
+object Closure {
+
+  /** The body of `fun x => function x`, the η-expansion of `function`, under its binder. */
+  def etaOf(function: Thunk): Closure = Body(Env.empty :+ Entry.Untyped(function), appliedToBinder)
+
+  /** `#1 #0`: a function bound outside the binder, applied to the binder. */
+  private val appliedToBinder = Expr.App(Expr.BVar(1), Expr.BVar(0))
+}
+
 /**
  * A value, or what it is computed from, made by one session (`session`). Forcing is call-by-need:
  * the value is computed once, when first asked for. The origin stays available, so that readback
