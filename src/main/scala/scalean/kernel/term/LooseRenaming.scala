@@ -1,7 +1,5 @@
 package scalean.kernel.term
 
-import scalean.util.Memo
-
 /**
  * Alpha-equivalence of terms up to an order-preserving renumbering of their loose bound variables:
  * the `k`-th smallest loose index of one term stands for the `k`-th smallest of the other. A term
@@ -25,11 +23,11 @@ object LooseRenaming {
   final private class Comparison(leftRoot: Expr, rightRoot: Expr) {
     private val leftRanks = leftRoot.looseBVars.toVector.zipWithIndex.toMap
     private val rightRanks = rightRoot.looseBVars.toVector.zipWithIndex.toMap
-    private val decided = Memo[(Identity, Identity, Int), Boolean]()
+    private val decided = NodePairMemo[Boolean]()
 
     def same(left: Expr, right: Expr, depth: Int): Boolean = {
       if left.looseBVarRange <= depth && right.looseBVarRange <= depth then left == right
-      else decided((Identity(left), Identity(right), depth))(compare(left, right, depth))
+      else decided(left, right, depth)(compare(left, right, depth))
     }
 
     private def compare(left: Expr, right: Expr, depth: Int): Boolean = (left, right) match {

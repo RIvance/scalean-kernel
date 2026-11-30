@@ -27,15 +27,6 @@ final class Memo[K, V] {
   def get(key: K): Option[V] = entries.get(key)
 
   def contains(key: K): Boolean = entries.contains(key)
-
-  /**
-   * Remembers a value established outside `apply`; it must be the function's value for `key`. An
-   * existing entry is kept.
-   */
-  def remember(key: K, value: V): Unit = {
-    entries.getOrElseUpdate(key, value)
-    ()
-  }
 }
 
 /**

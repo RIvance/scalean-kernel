@@ -150,7 +150,7 @@ final class Env private (val levels: LevelSubstitution, entries: Vector[Entry]) 
    * The structural hash of `term` with this environment substituted for its loose bound variables
    * beyond its first `binders`: the hash of the instantiated term, found without building it.
    */
-  def structuralHashOf(term: Expr, binders: Int): Long = InstantiationHashes().of(term, this, binders)
+  def structuralHashOf(term: Expr, binders: Int): Long = InstantiationHashes(this).of(term, binders)
 }
 
 object Env {

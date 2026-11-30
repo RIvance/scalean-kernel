@@ -1,7 +1,5 @@
 package scalean.kernel.term
 
-import scalean.util.Memo
-
 /**
  * Alpha-equivalence of terms: structural equality ignoring binder names and binder information.
  * Each pair of nodes is decided once per check, so equal DAGs are compared node by node rather
@@ -9,13 +7,13 @@ import scalean.util.Memo
  */
 private[term] object AlphaEquivalence {
   def equal(left: Expr, right: Expr): Boolean = {
-    val decided = Memo[(Identity, Identity), Boolean]()
+    val decided = NodePairMemo[Boolean]()
 
     def same(left: Expr, right: Expr): Boolean = {
       (left eq right) || (
         left.structuralHash == right.structuralHash &&
         left.looseBVarRange == right.looseBVarRange &&
-        decided((Identity(left), Identity(right)))(compare(left, right))
+        decided(left, right)(compare(left, right))
       )
     }
 
