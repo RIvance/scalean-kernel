@@ -901,7 +901,7 @@ table of the session, dropped with it.
 | weak head normal form, unfolding, type (`Value.whnf`, `Value.unfolding`, `Value.tpe`) | lazy fields of the value | — | functions of the value's parts in its session's environment; no mode enters them (§9) |
 | free variables, structural hash, term (`Thunk.hasFreeVariables`, `structuralHash`, `term`; `Value.structuralHash`, `term`; `Closure.structuralHash`) | lazy fields | — | properties of the immutable origin, parts, or environment and term; readback does not read back an entry the term does not mention |
 | hashes of instantiated terms within one term | one hash computation, under one environment (`NodeMemo`) | node and binder depth | environments never change their entries; no single object stands for a node in an environment at a depth |
-| syntactic comparisons | one comparison | pair of parts, by identity | the parts of thunks and values never change |
+| syntactic comparisons | one comparison | pair of views, by the identity of their parts (`View.Key`) | the parts of thunks and values never change |
 | thunks of compound terms (`delayed`) | the session | occurrence (`Occurrence`) | evaluation reads only the term, the entries of its loose bound variables and the universe instantiation; this table shares one thunk between occurrences in different environments, which no single object can |
 | values of constants and recursor rules at given levels (`instances`, `ruleInstances`) | the session | constant and levels (and constructor) | an instance depends only on these and the session's environment; a head is made at each occurrence, so no object stands for a constant at given levels |
 | types of constants at given levels (`constantTypes`) | the session | constant and levels | likewise |

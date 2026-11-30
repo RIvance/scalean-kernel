@@ -42,12 +42,31 @@ object SyntacticEquality {
 
     /** A sort, a literal, a λ or a Π. */
     case Whole(value: Value)
+
+    /** The view as a key, by the identity of its parts. */
+    def key: View.Key = this match {
+      case Suspended(thunk) => View.Key.Suspended(IdentityKey(thunk))
+      case Term(term, env, binders) => View.Key.Term(IdentityKey(term), IdentityKey(env), binders)
+      case Spine(head, arguments, count) => View.Key.Spine(head, IdentityKey(arguments), count)
+      case Whole(value) => View.Key.Whole(IdentityKey(value))
+    }
   }
 
   private object View {
     def of(value: Value): View = value match {
       case Value.Applied(head, arguments) => Spine(head, arguments, arguments.size)
       case _ => Whole(value)
+    }
+
+    /**
+     * A view by the identity of its parts. The parts of views never change, so views with the same
+     * parts stand for the same term, and a verdict on a pair of keys holds for good.
+     */
+    enum Key {
+      case Suspended(thunk: IdentityKey[Thunk])
+      case Term(term: IdentityKey[Expr], env: IdentityKey[Env], binders: Int)
+      case Spine(head: Head, arguments: IdentityKey[Vector[Thunk]], count: Int)
+      case Whole(value: IdentityKey[Value])
     }
   }
 
@@ -69,28 +88,20 @@ object SyntacticEquality {
   }
 
   /**
-   * One comparison. Its table remembers the verdict on each pair of views compared, by the identity
-   * of their parts: those never change, so a verdict never does, and shared parts are compared once
-   * per pair rather than once per path.
+   * One comparison. Its table remembers the verdict on each pair of views compared, by their keys
+   * (`View.Key`), so that shared parts are compared once per pair rather than once per path.
    */
   final private class Comparison {
-    private val decided = Memo[(Any, Any), Boolean]()
+    private val decided = Memo[(View.Key, View.Key), Boolean]()
 
     def same(left: View, right: View): Boolean = (left, right) match {
       case (View.Suspended(leftThunk), View.Suspended(rightThunk)) => {
         (leftThunk eq rightThunk) || (
           leftThunk.structuralHash == rightThunk.structuralHash &&
-          decided((key(left), key(right)))(compare(left, right))
+          decided((left.key, right.key))(compare(left, right))
         )
       }
-      case _ => decided((key(left), key(right)))(compare(left, right))
-    }
-
-    private def key(view: View): Any = view match {
-      case View.Suspended(thunk) => IdentityKey(thunk)
-      case View.Term(term, env, binders) => (IdentityKey(term), IdentityKey(env), binders)
-      case View.Spine(head, arguments, count) => (head, IdentityKey(arguments), count)
-      case View.Whole(value) => IdentityKey(value)
+      case _ => decided((left.key, right.key))(compare(left, right))
     }
 
     private def compare(left: View, right: View): Boolean = (left, right) match {
