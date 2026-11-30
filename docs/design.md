@@ -198,10 +198,12 @@ are unique within the declaration being checked. Locals are equal iff their ids 
 a `LocalSupply` that belongs to the admission of one declaration. Every admitted constant is
 closed, so locals never outlive their declaration.
 
-**Derived properties.** Each node defines, by structural recursion and computed once per node:
+**Derived properties.** Each node holds as data, computed when it is made from its own fields and
+the properties of its children, in constant time and without recursion:
 
 - `looseBVarRange`: one more than the largest loose bound-variable index, zero for a closed term;
-- `looseBVars`: the set of loose bound-variable indices that occur;
+- `looseBVars`: the set of loose bound-variable indices that occur; closed terms share the empty
+  set, and a node shares the set of a child that holds all of its own;
 - `hasFreeVariables`, `hasLevelParams`;
 - `structuralHash`, a 64-bit hash consistent with equality. Along a chain of applications each
   node's hash is one fixed function of the hash below it, and an iterated b-bit function repeats
@@ -875,11 +877,11 @@ Memoization exists only because terms are DAGs (§2). A cache is either a lazy f
 Every table belongs to one thread; the threads of a replay share only immutable values (§15.4).
 No table is global, no object is pooled, and no `object` holds mutable state.
 
-**Terms.** These are shared by every computation.
+**Terms.** These are shared by every computation. The derived properties of a node (§4.6) are not
+memoized: they are part of the node's data, computed when it is made.
 
 | Memoized | Owner and lifetime | Key | Why it is valid |
 |---|---|---|---|
-| `looseBVarRange`, `looseBVars`, `hasFreeVariables`, `hasLevelParams`, `structuralHash`, `shapeHash` | lazy fields of the node, as long as the node | — | functions of the node's own structure |
 | traversal results (§4.6) | one traversal | node and binder depth | a rewrite of a node depends only on the node and the depth |
 | alpha-equivalence | one comparison | pair of nodes | equality of two nodes depends only on the nodes |
 | equivalence up to loose renaming | one comparison | pair of nodes and binder depth | it depends only on the nodes, the depth and the loose variables of the two roots, fixed for the comparison |

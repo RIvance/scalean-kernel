@@ -29,7 +29,8 @@ enum BinderKind {
  * Terms are immutable and share subterms, so a term is a DAG whose unfolding as a tree can be
  * exponentially larger. Every query and transformation therefore works per node:
  *
- *  - the derived properties below are fields computed once per node;
+ *  - the derived properties below are data of each node, computed when it is made from those of
+ *    its children, in constant time and without recursion;
  *  - transformations (`instantiate`, `abstractOver`, …) rewrite each shared node once per binder
  *    depth and keep unchanged nodes;
  *  - equality is alpha-equivalence (binder names and binder information are ignored, as in
@@ -48,7 +49,7 @@ enum Expr {
   case Projection(structureName: Name, fieldIndex: Int, struct: Expr)
 
   /** 1 + the largest index of a loose bound variable; 0 for a closed term. */
-  lazy val looseBVarRange: Int = this match {
+  val looseBVarRange: Int = this match {
     case BVar(index) => index + 1
     case App(function, argument) => function.looseBVarRange.max(argument.looseBVarRange)
     case Lambda(_, domain, body, _) => domain.looseBVarRange.max(body.looseBVarRange - 1)
@@ -58,38 +59,48 @@ enum Expr {
     case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => 0
   }
 
-  /** The indices of the loose bound variables that occur in this term, counted outside it. */
-  lazy val looseBVars: BitSet = this match {
+  /**
+   * The indices of the loose bound variables that occur in this term, counted outside it. Closed
+   * terms share the empty set, and a node shares the set of a child that holds all of its own.
+   */
+  val looseBVars: BitSet = this match {
     case BVar(index) => BitSet(index)
-    case App(function, argument) => function.looseBVars | argument.looseBVars
-    case Lambda(_, domain, body, _) => domain.looseBVars | outside(body)
-    case Pi(_, domain, body, _) => domain.looseBVars | outside(body)
-    case Let(_, tpe, value, body) => tpe.looseBVars | value.looseBVars | outside(body)
+    case App(function, argument) => Expr.union(function.looseBVars, argument.looseBVars)
+    case Lambda(_, domain, body, _) => Expr.union(domain.looseBVars, Expr.outside(body.looseBVars))
+    case Pi(_, domain, body, _) => Expr.union(domain.looseBVars, Expr.outside(body.looseBVars))
+    case Let(_, tpe, value, body) => {
+      Expr.union(Expr.union(tpe.looseBVars, value.looseBVars), Expr.outside(body.looseBVars))
+    }
     case Projection(_, _, struct) => struct.looseBVars
     case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => BitSet.empty
   }
 
-  /** The loose bound variables of a body under one binder, counted outside the binder. */
-  private def outside(body: Expr): BitSet = body.looseBVars.filter(_ > 0).map(_ - 1)
-
-  lazy val hasFreeVariables: Boolean = this match {
+  val hasFreeVariables: Boolean = this match {
     case FVar(_) => true
+    case App(function, argument) => function.hasFreeVariables || argument.hasFreeVariables
+    case Lambda(_, domain, body, _) => domain.hasFreeVariables || body.hasFreeVariables
+    case Pi(_, domain, body, _) => domain.hasFreeVariables || body.hasFreeVariables
+    case Let(_, tpe, value, body) => tpe.hasFreeVariables || value.hasFreeVariables || body.hasFreeVariables
+    case Projection(_, _, struct) => struct.hasFreeVariables
     case BVar(_) | Sort(_) | Const(_, _) | Lit(_) => false
-    case _ => children.exists(_.hasFreeVariables)
   }
 
-  lazy val hasLevelParams: Boolean = this match {
+  val hasLevelParams: Boolean = this match {
     case Sort(level) => level.hasParameters
     case Const(_, levels) => levels.exists(_.hasParameters)
+    case App(function, argument) => function.hasLevelParams || argument.hasLevelParams
+    case Lambda(_, domain, body, _) => domain.hasLevelParams || body.hasLevelParams
+    case Pi(_, domain, body, _) => domain.hasLevelParams || body.hasLevelParams
+    case Let(_, tpe, value, body) => tpe.hasLevelParams || value.hasLevelParams || body.hasLevelParams
+    case Projection(_, _, struct) => struct.hasLevelParams
     case BVar(_) | FVar(_) | Lit(_) => false
-    case _ => children.exists(_.hasLevelParams)
   }
 
   /**
    * A 64-bit hash consistent with alpha-equivalence (`StructuralHash`). Equality compares hashes
    * before structure, so distinct terms with equal hashes cost a structural comparison.
    */
-  lazy val structuralHash: Long = this match {
+  val structuralHash: Long = this match {
     case BVar(index) => StructuralHash.boundVariable(index)
     case FVar(local) => StructuralHash.freeVariable(local)
     case Sort(level) => StructuralHash.sort(level)
@@ -108,7 +119,7 @@ enum Expr {
    * A hash of the term's structure in which every bound variable counts alike, so that terms that
    * differ only in the numbering of their bound variables hash alike (`LooseRenaming`).
    */
-  lazy val shapeHash: Long = this match {
+  val shapeHash: Long = this match {
     case BVar(_) => StructuralHash.boundVariable(0)
     case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => structuralHash
     case App(function, argument) => StructuralHash.application(function.shapeHash, argument.shapeHash)
@@ -234,6 +245,16 @@ enum Expr {
 
 object Expr {
   val prop: Expr = Sort(Level.Zero)
+
+  /** The union of two sets of loose bound variables; an operand that holds the other is the union. */
+  private def union(left: BitSet, right: BitSet): BitSet = {
+    if right.subsetOf(left) then left else if left.subsetOf(right) then right else left | right
+  }
+
+  /** The loose bound variables of a body under one binder, counted outside the binder. */
+  private def outside(body: BitSet): BitSet = {
+    if body.forall(_ == 0) then BitSet.empty else (body - 0).map(_ - 1)
+  }
 
   def applications(function: Expr, arguments: Iterable[Expr]): Expr = arguments.foldLeft(function)(App(_, _))
 
