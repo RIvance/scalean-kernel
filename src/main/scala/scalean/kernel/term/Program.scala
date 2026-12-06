@@ -1,7 +1,5 @@
 package scalean.kernel.term
 
-import scala.util.hashing.MurmurHash3
-
 import scalean.util.Memo
 
 /**
@@ -66,7 +64,7 @@ object Program {
    * entry seen from other frames is compared and hashed without looking at the code or the frame.
    */
   final private class Place[A](val code: Code, val frame: Vector[Entry[A]]) {
-    override val hashCode: Int = (System.identityHashCode(code), System.identityHashCode(frame)).##
+    override val hashCode: Int = 31 * System.identityHashCode(code) + System.identityHashCode(frame)
 
     override def equals(other: Any): Boolean = other match {
       case that: Place[?] => (code eq that.code) && (frame eq that.frame)
@@ -79,7 +77,7 @@ object Program {
    * Its hash is computed when it is made, once for all the captures.
    */
   final private class Entering[A](val abstraction: Abstraction, val captured: Vector[Entry[A]]) {
-    override val hashCode: Int = MurmurHash3.orderedHash(captured, System.identityHashCode(abstraction))
+    override val hashCode: Int = 31 * captured.hashCode + System.identityHashCode(abstraction)
 
     override def equals(other: Any): Boolean = other match {
       case that: Entering[?] => (abstraction eq that.abstraction) && captured == that.captured
