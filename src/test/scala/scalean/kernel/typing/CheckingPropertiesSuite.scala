@@ -19,8 +19,9 @@ final class CheckingPropertiesSuite extends ScalaCheckSuite {
   import generated.{context, illTyped, pairs, supply, terms}
 
   /** An operation on a session over the generated context, opening binders with the generated supply. */
-  private def inSession[T](operation: Session => T): Result[T, KernelError] =
+  private def inSession[T](operation: Session => T): Result[T, KernelError] = {
     TestSession.run(context, supply)(operation)
+  }
 
   /** The kind of an error: its case, and the reason of an invalid projection. */
   private def kind(error: KernelError): String = error match {

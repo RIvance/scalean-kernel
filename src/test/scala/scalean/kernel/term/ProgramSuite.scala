@@ -74,22 +74,27 @@ final class ProgramSuite extends ScalaCheckSuite {
       }
       case compound => {
         val children: List[Either[String, Boolean]] = compound match {
-          case Code.Application(function, argument) =>
+          case Code.Application(function, argument) => {
             List(walk(function, slots, inAbstraction), walk(argument, slots, inAbstraction))
+          }
           case Code.Projection(_, _, struct) => List(walk(struct, slots, inAbstraction))
-          case Code.Lambda(_, domain, body, _) => walk(domain, slots, inAbstraction) ::
-            closing(body, slots, inAbstraction)
-          case Code.Pi(_, domain, body, _) => walk(domain, slots, inAbstraction) :: closing(body, slots, inAbstraction)
+          case Code.Lambda(_, domain, body, _) => {
+            walk(domain, slots, inAbstraction) :: closing(body, slots, inAbstraction)
+          }
+          case Code.Pi(_, domain, body, _) => {
+            walk(domain, slots, inAbstraction) :: closing(body, slots, inAbstraction)
+          }
           case Code.Let(_, tpe, value, body) => {
             walk(tpe, slots, inAbstraction) :: walk(value, slots, inAbstraction) :: closing(body, slots, inAbstraction)
           }
           case Code.Slot(_) | Code.Share(_, _) => Nil
         }
-        children.foldLeft[Either[String, Boolean]](Right(false))((left, right) =>
-          left.flatMap(l => right.map(l || _))
-        ).flatMap {
-          depends =>
-            if inAbstraction && !depends then Left(s"code that ignores its binder: $compound") else Right(depends)
+        val depends = children.foldLeft[Either[String, Boolean]](Right(false)) { (earlier, child) =>
+          earlier.flatMap(dependsSoFar => child.map(dependsSoFar || _))
+        }
+        depends.flatMap { dependsOnArgument =>
+          if inAbstraction && !dependsOnArgument then Left(s"code that ignores its binder: $compound")
+          else Right(dependsOnArgument)
         }
       }
     }
@@ -310,8 +315,9 @@ final class ProgramSuite extends ScalaCheckSuite {
     val term = Expr.Let(Name.of("v"), Expr.prop, apply(g, a), apply(f, Expr.BVar(0), Expr.BVar(0)))
     val program = Program.of(term)
     program.body match {
-      case Code.Let(_, _, _, body) =>
+      case Code.Let(_, _, _, body) => {
         assertEquals(body.body, Code.Application(Code.Application(Code.Slot(0), Code.Slot(1)), Code.Slot(1)))
+      }
       case other => fail(s"expected a let: $other")
     }
     assertEquals(program.term, term)

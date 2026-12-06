@@ -86,6 +86,7 @@ object NatOperation {
     }
   }
 
-  private def boolean(value: Boolean): Leaf =
+  private def boolean(value: Boolean): Leaf = {
     Leaf.Constant(if value then KnownNames.boolTrue else KnownNames.boolFalse, Nil)
+  }
 }

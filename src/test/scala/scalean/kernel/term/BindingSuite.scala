@@ -70,8 +70,9 @@ final class BindingSuite extends ScalaCheckSuite {
   }
 
   private def renamed(term: Expr): Expr = term match {
-    case Expr.Lambda(_, domain, body, _) =>
+    case Expr.Lambda(_, domain, body, _) => {
       Expr.Lambda(Name.of("r"), renamed(domain), renamed(body), BinderInfo.Implicit)
+    }
     case Expr.Pi(_, domain, body, _) => Expr.Pi(Name.of("r"), renamed(domain), renamed(body), BinderInfo.Implicit)
     case _ => mapChildren(term, 0)((child, _) => renamed(child))
   }

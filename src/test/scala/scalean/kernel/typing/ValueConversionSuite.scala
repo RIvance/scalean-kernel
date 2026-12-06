@@ -61,8 +61,9 @@ final class ValueConversionSuite extends FunSuite {
     )
   ).foldLeft(environment)(TestKernel.admit)
 
-  private def pairOf(first: Expr, second: Expr): Expr =
+  private def pairOf(first: Expr, second: Expr): Expr = {
     const("Prod.mk", Level.Zero, Level.Zero)(nat, nat, first, second)
+  }
 
   private def first(structure: Expr): Expr = Expr.Projection(name("Prod"), 0, structure)
 

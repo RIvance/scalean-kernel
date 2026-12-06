@@ -235,13 +235,15 @@ final private[term] class Compilation(term: Expr) {
     case Meaning.Lambda(name, domain, _, info, scope) => {
       Code.Lambda(name, reference(domain, frame), abstraction(scope, frame), info)
     }
-    case Meaning.Pi(name, domain, _, info, scope) =>
+    case Meaning.Pi(name, domain, _, info, scope) => {
       Code.Pi(name, reference(domain, frame), abstraction(scope, frame), info)
+    }
     case Meaning.Let(name, tpe, value, _, scope) => {
       Code.Let(name, reference(tpe, frame), reference(value, frame), abstraction(scope, frame))
     }
-    case Meaning.Atom(_) | Meaning.Variable(_) =>
+    case Meaning.Atom(_) | Meaning.Variable(_) => {
       throw IllegalStateException("leaves and variables are read from slots")
+    }
   }
 
   /** The abstraction of `scope`, closed in `frame`. */
