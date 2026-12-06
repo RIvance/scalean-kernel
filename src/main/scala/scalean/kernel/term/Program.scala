@@ -1,6 +1,8 @@
 package scalean.kernel.term
 
-import scalean.util.{IdentityKey, Memo}
+import scala.util.hashing.MurmurHash3
+
+import scalean.util.Memo
 
 /**
  * A closed term compiled for evaluation: code over the slots of a frame, in which sharing is
@@ -41,14 +43,47 @@ object Program {
     /** The variable that is `#index` where the frame's code starts. */
     case Variable(index: Int)
 
-    /** `code` in `frame`, whose code starts `offset` binders outside this frame's. */
-    case Term(code: IdentityKey[Code], frame: IdentityKey[Vector[Entry[A]]], offset: Int)
+    /** The code at `place`, whose frame's code starts `offset` binders outside this frame's. */
+    case Term(place: Place[A], offset: Int)
 
     /** The entry as seen from a frame whose code starts `binders` binders further in. */
     def under(binders: Int): Entry[A] = this match {
       case Closed(_) => this
       case Variable(index) => Variable(index + binders)
-      case Term(code, frame, offset) => Term(code, frame, offset + binders)
+      case Term(place, offset) => Term(place, offset + binders)
+    }
+
+    /** The hash of an entry from its parts' own hashes, without visiting a term. */
+    override def hashCode: Int = this match {
+      case Closed(term) => term.##
+      case Variable(index) => index
+      case Term(place, offset) => 31 * place.hashCode + offset
+    }
+  }
+
+  /**
+   * Code in a frame, compared by the identity of both. Its hash is computed when it is made, so an
+   * entry seen from other frames is compared and hashed without looking at the code or the frame.
+   */
+  final private class Place[A](val code: Code, val frame: Vector[Entry[A]]) {
+    override val hashCode: Int = (System.identityHashCode(code), System.identityHashCode(frame)).##
+
+    override def equals(other: Any): Boolean = other match {
+      case that: Place[?] => (code eq that.code) && (frame eq that.frame)
+      case _ => false
+    }
+  }
+
+  /**
+   * An abstraction and its captures as its body sees them, which determine the frame of its body.
+   * Its hash is computed when it is made, once for all the captures.
+   */
+  final private class Entering[A](val abstraction: Abstraction, val captured: Vector[Entry[A]]) {
+    override val hashCode: Int = MurmurHash3.orderedHash(captured, System.identityHashCode(abstraction))
+
+    override def equals(other: Any): Boolean = other match {
+      case that: Entering[?] => (abstraction eq that.abstraction) && captured == that.captured
+      case _ => false
     }
   }
 
@@ -63,7 +98,7 @@ object Program {
    * used.
    */
   final private[term] class Reading[A](algebra: TermAlgebra[A]) {
-    private val terms = Memo[(IdentityKey[Code], IdentityKey[Vector[Entry[A]]], Int), A]()
+    private val terms = Memo[(Place[A], Int), A]()
 
     /**
      * The frames this reading makes, by what determines their entries: a frame and the value of a
@@ -73,8 +108,8 @@ object Program {
      * depths would each be read twice, and a binder entered at several depths from each entry into
      * the binder around it once per path: both exponentially often when nested.
      */
-    private val shared = Memo[(IdentityKey[Vector[Entry[A]]], IdentityKey[Code]), Vector[Entry[A]]]()
-    private val entered = Memo[(IdentityKey[Abstraction], Vector[Entry[A]]), Vector[Entry[A]]]()
+    private val shared = Memo[Place[A], Vector[Entry[A]]]()
+    private val entered = Memo[Entering[A], Vector[Entry[A]]]()
 
     /** The term of a program whose leaves stand for the closed terms `leaves`. */
     def root(program: Program, leaves: Vector[A]): A = read(program.body, leaves.map(Entry.Closed(_)), 0)
@@ -100,10 +135,8 @@ object Program {
       }
       case Code.Projection(structure, field, struct) => algebra.projection(structure, field, read(struct, frame, depth))
       case Code.Share(value, body) => {
-        val bound = shared((IdentityKey(frame), IdentityKey(value))) {
-          frame :+ Entry.Term(IdentityKey(value), IdentityKey(frame), 0)
-        }
-        read(body, bound, depth)
+        val place = Place(value, frame)
+        read(body, shared(place)(frame :+ Entry.Term(place, 0)), depth)
       }
     }
 
@@ -112,16 +145,16 @@ object Program {
       val binders = depth + 1
       val captured = abstraction.captures.map {
         case Code.Slot(index) => frame(index).under(binders)
-        case capture => Entry.Term(IdentityKey(capture), IdentityKey(frame), binders)
+        case capture => Entry.Term(Place(capture, frame), binders)
       }
-      read(abstraction.body, entered((IdentityKey(abstraction), captured))(captured :+ Entry.Variable(0)), 0)
+      read(abstraction.body, entered(Entering(abstraction, captured))(captured :+ Entry.Variable(0)), 0)
     }
 
     private def at(entry: Entry[A], depth: Int): A = entry match {
       case Entry.Closed(term) => term
       case Entry.Variable(index) => algebra.boundVariable(depth + index)
-      case Entry.Term(code, frame, offset) => {
-        terms((code, frame, depth + offset))(read(code.value, frame.value, depth + offset))
+      case Entry.Term(place, offset) => {
+        terms((place, depth + offset))(read(place.code, place.frame, depth + offset))
       }
     }
   }
