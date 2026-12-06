@@ -16,8 +16,9 @@ final class Instance private[semantic] (constant: ConstantInfo, levels: List[Lev
   lazy val tpe: Value = session.activate(constant.value.typeProgram, substitution).force
 
   /** The value δ-reduction unfolds the constant to, if it unfolds. */
-  lazy val value: Option[Value] =
+  lazy val value: Option[Value] = {
     constant.unfolding.map(unfolding => session.activate(unfolding.program, substitution).force)
+  }
 
   /** The right-hand sides of a recursor's rules, by constructor, each evaluated when first forced. */
   private lazy val rules: Map[Name, Thunk] = constant match {

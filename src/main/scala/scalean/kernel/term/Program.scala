@@ -65,8 +65,9 @@ object Program {
       case Code.Lambda(name, domain, body, info) => {
         algebra.lambda(name, read(domain, frame, depth), inside(body, frame, depth), info)
       }
-      case Code.Pi(name, domain, body, info) =>
+      case Code.Pi(name, domain, body, info) => {
         algebra.pi(name, read(domain, frame, depth), inside(body, frame, depth), info)
+      }
       case Code.Let(name, tpe, value, body) => {
         algebra.let(name, read(tpe, frame, depth), read(value, frame, depth), inside(body, frame, depth))
       }
@@ -118,8 +119,9 @@ private[term] object TermAlgebra {
     def lambda(name: Name, domain: Long, body: Long, info: BinderInfo): Long = StructuralHash.lambda(domain, body)
     def pi(name: Name, domain: Long, body: Long, info: BinderInfo): Long = StructuralHash.pi(domain, body)
     def let(name: Name, tpe: Long, value: Long, body: Long): Long = StructuralHash.let(tpe, value, body)
-    def projection(structure: Name, field: Int, struct: Long): Long =
+    def projection(structure: Name, field: Int, struct: Long): Long = {
       StructuralHash.projection(structure, field, struct)
+    }
   }
 }
 

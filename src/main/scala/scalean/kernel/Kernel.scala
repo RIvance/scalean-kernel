@@ -76,8 +76,9 @@ final private class DeclarationAdmission(environment: Environment, config: Kerne
     case _ => Program.of(value)
   }
 
-  private def admitted(constants: ConstantInfo*): Admission =
+  private def admitted(constants: ConstantInfo*): Admission = {
     Admission(environment.addAll(constants), constants.toVector)
+  }
 
   def axiom(axiom: ConstantInfo.Axiom): Admission = {
     checkHeader(axiom, session(environment, DefinitionSafety.of(axiom.isUnsafe), axiom))

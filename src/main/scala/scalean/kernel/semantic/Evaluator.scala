@@ -161,8 +161,9 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    * The variable of a local met as a leaf: its type and definition are the local's own, compiled
    * once with the local and activated here.
    */
-  def variableOf(local: Local): Variable =
+  def variableOf(local: Local): Variable = {
     Variable(local, activate(local.typeProgram), local.valueProgram.map(activate))
+  }
 
   /**
    * A variable for a binder opened by inference or conversion: a fresh local of the declaration,
@@ -172,7 +173,10 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     Variable(locals.fresh(name, tpe.term, info), tpe, None)
   }
 
-  /** A variable for a `let` opened by inference: a fresh `let`-bound local of the declaration, its terms built likewise. */
+  /**
+   * A variable for a `let` opened by inference: a fresh `let`-bound local of the declaration, whose
+   * type and value are built likewise.
+   */
   def definedVariable(name: Name, tpe: Thunk, definition: Thunk): Variable = {
     Variable(locals.freshLet(name, tpe.term, definition.term), tpe, Some(definition))
   }
@@ -432,9 +436,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   /** A `Nat` literal or `Nat.zero` as a natural number. */
   def natValue(value: Value): Option[Natural] = value match {
     case Value.Lit(Literal.NatValue(number)) => Some(number)
-    case Value.Applied(Head.Constant(name, Nil), arguments) if name == KnownNames.natZero && arguments.isEmpty => {
-      Some(Natural.zero)
-    }
+    case Value.Applied(Head.Constant(name, Nil), Vector()) if name == KnownNames.natZero => Some(Natural.zero)
     case _ => None
   }
 
