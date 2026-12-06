@@ -1,21 +1,20 @@
 package scalean.kernel.typing
 
-import scalean.kernel.semantic.Env
 import scalean.kernel.term.Expr
 
 /**
  * A session's judgements on closed terms, for the checks whose inputs and outputs are syntax: the
  * inductive module walks telescopes and compares what it derives with the export. Types and weak
- * head normal forms are read back (`Readback`), so they have the shapes the reference's terms have:
+ * head normal forms are read back (`Value.term`), so they have the shapes the reference's terms have:
  * a reduced head over unreduced, instantiated arguments. Terms may mention the declaration's locals.
  */
 final class SyntacticView(session: Session) {
 
   /** The type of `term`, verifying that it is well typed. */
-  def check(term: Expr): Expr = session.check(term, Env.empty).term
+  def check(term: Expr): Expr = session.check(term).term
 
   /** The type of `term`, which is known to be well typed. */
-  def infer(term: Expr): Expr = session.inferType(term, Env.empty).term
+  def infer(term: Expr): Expr = session.inferType(term).term
 
   def whnf(term: Expr): Expr = value(term).whnf.term
 
@@ -30,5 +29,5 @@ final class SyntacticView(session: Session) {
   /** Whether a type is a proposition: its sort is always `Prop`. */
   def isProposition(tpe: Expr): Boolean = session.isProposition(value(tpe))
 
-  private def value(term: Expr) = session.evaluate(term, Env.empty)
+  private def value(term: Expr) = session.thunkOf(term).force
 }

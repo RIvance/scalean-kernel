@@ -15,7 +15,7 @@ import scalean.util.{IdentityKey, Memo}
  *     bound variable is the scope of its binder. Subterms that mean the same get one meaning, at
  *     whatever de Bruijn indices they were written. A binder opens a scope of its own the first time
  *     its meaning is met; binders are recognised up to the renumbering of their loose variables
- *     (`LooseRenaming`) together with the scopes those variables refer to, so a binder that means
+ *     (`BinderKey`) together with the scopes those variables refer to, so a binder that means
  *     the same is compiled once. A meaning's home is the innermost scope it mentions, the root for a
  *     closed one.
  *  2. **Plans.** Scope by scope, innermost first. A scope's code holds the meanings at home there
@@ -256,16 +256,64 @@ private object Compilation {
   }
 
   /**
-   * A binder up to the renumbering of its loose variables (`LooseRenaming`), with the scopes they
-   * refer to, in the order of their indices: two binders with equal keys mean the same.
+   * A binder up to an order-preserving renumbering of its loose variables, with the scopes they
+   * refer to, in the order of their indices: two binders with equal keys mean the same. The `k`-th
+   * smallest loose index of one binder stands for the `k`-th smallest of the other, so a binder and
+   * the same binder under more binders, its loose indices shifted, are equal keys when their loose
+   * variables refer to the same scopes.
    */
   final class BinderKey(val binder: Expr, val outer: Vector[Int]) {
     override def equals(other: Any): Boolean = other match {
-      case that: BinderKey => outer == that.outer && LooseRenaming.equivalent(binder, that.binder)
+      case that: BinderKey => {
+        outer == that.outer && (
+          (binder eq that.binder) || (binder.shapeHash == that.binder.shapeHash && Renaming(binder, that.binder).same)
+        )
+      }
       case _ => false
     }
 
     override def hashCode: Int = (binder.shapeHash, outer).##
+  }
+
+  /**
+   * One comparison of two terms with as many loose variables, up to the renumbering of those. Its
+   * table remembers the verdict on each pair of nodes at each binder depth, so that shared nodes
+   * are compared once per pair rather than once per path.
+   */
+  final private class Renaming(leftRoot: Expr, rightRoot: Expr) {
+    private val leftRanks = leftRoot.looseBVars.toVector.zipWithIndex.toMap
+    private val rightRanks = rightRoot.looseBVars.toVector.zipWithIndex.toMap
+    private val decided = NodePairMemo[Boolean]()
+
+    def same: Boolean = same(leftRoot, rightRoot, 0)
+
+    private def same(left: Expr, right: Expr, depth: Int): Boolean = {
+      if left.looseBVarRange <= depth && right.looseBVarRange <= depth then left == right
+      else decided(left, right, depth)(compare(left, right, depth))
+    }
+
+    private def compare(left: Expr, right: Expr, depth: Int): Boolean = (left, right) match {
+      case (Expr.BVar(leftIndex), Expr.BVar(rightIndex)) => {
+        if leftIndex < depth || rightIndex < depth then leftIndex == rightIndex
+        else leftRanks(leftIndex - depth) == rightRanks(rightIndex - depth)
+      }
+      case (Expr.App(leftFunction, leftArgument), Expr.App(rightFunction, rightArgument)) => {
+        same(leftArgument, rightArgument, depth) && same(leftFunction, rightFunction, depth)
+      }
+      case (Expr.Lambda(_, leftDomain, leftBody, _), Expr.Lambda(_, rightDomain, rightBody, _)) => {
+        same(leftDomain, rightDomain, depth) && same(leftBody, rightBody, depth + 1)
+      }
+      case (Expr.Pi(_, leftDomain, leftBody, _), Expr.Pi(_, rightDomain, rightBody, _)) => {
+        same(leftDomain, rightDomain, depth) && same(leftBody, rightBody, depth + 1)
+      }
+      case (Expr.Let(_, leftType, leftValue, leftBody), Expr.Let(_, rightType, rightValue, rightBody)) => {
+        same(leftType, rightType, depth) && same(leftValue, rightValue, depth) && same(leftBody, rightBody, depth + 1)
+      }
+      case (Expr.Projection(leftName, leftIndex, leftStruct), Expr.Projection(rightName, rightIndex, rightStruct)) => {
+        leftName == rightName && leftIndex == rightIndex && same(leftStruct, rightStruct, depth)
+      }
+      case _ => left == right
+    }
   }
 
   /**

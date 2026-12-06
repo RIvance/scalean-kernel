@@ -12,7 +12,8 @@ import scalean.kernel.environment.{
 }
 import scalean.kernel.quotient.{Quotient, QuotientElimination}
 import scalean.kernel.term.{
-  BinderInfo, Expr, KnownNames, Level, LevelSubstitution, Literal, Local, LocalSupply, Name, Natural
+  Abstraction, BinderInfo, Code, Expr, KnownNames, Leaf, Level, LevelSubstitution, Literal, Local, LocalSupply, Name,
+  Natural, Program
 }
 import scalean.util.{Memo, Result}
 
@@ -27,24 +28,29 @@ trait Judgements {
   /** The type of a well-typed value, which `Value.tpe` keeps. */
   private[kernel] def computeType(value: Value): Value
 
-  /** The type of the term a thunk stands for, found without forcing it, which `Thunk.tpe` keeps. */
-  private[kernel] def computeType(origin: Origin): Value
+  /** The type of the term one level of which is `node`, which `Thunk.tpe` keeps. */
+  private[kernel] def computeType(node: Node): Value
 
-  /** The type of the term a thunk stands for, verifying it, which `Thunk.checked` keeps. */
-  private[kernel] def computeCheckedType(origin: Origin): Value
+  /** The type of the term one level of which is `node`, verifying it, which `Thunk.checked` keeps. */
+  private[kernel] def computeCheckedType(node: Node): Value
 
   /** Definitional equality of two well-typed values. */
   def isDefEq(left: Value, right: Value): Boolean
 }
 
 /**
- * Evaluation of terms into values, and weak head normalization of values, for one checking session:
- * an environment, the configuration, the locals of the declaration, and the session's typing
- * judgements. Every value and thunk it makes belongs to it (`Value.session`, `Thunk.session`) and
- * keeps what is computed from it here.
+ * Evaluation of programs into values, and weak head normalization of values, for one checking
+ * session: an environment, the configuration, the locals of the declaration, and the session's
+ * typing judgements. Every value and thunk it makes belongs to it (`Value.session`,
+ * `Thunk.session`) and keeps what is computed from it here.
  *
- * Evaluation is `whnf_core` with cheap projections: β by environment extension, ζ, ι on recursors
- * and quotients (with `whnf` of the major premise), and projections of constructor applications.
+ * A program is activated at universe levels into a root frame of its leaves; code in a frame is
+ * delayed into a thunk, which knows one level of its term (`node`) and is evaluated from it. Sharing
+ * is in the code: a shared subterm is one slot of one frame, so it is one thunk, evaluated at most
+ * once, and making a thunk looks nothing up.
+ *
+ * Evaluation is `whnf_core` with cheap projections: β by entering a closure, ζ, ι on recursors and
+ * quotients (with `whnf` of the major premise), and projections of constructor applications.
  * Arguments are evaluated when they are needed, at most once. `whnf` adds the projections of
  * structures that reduce only with δ, the `Nat` extension, and δ: a constant application keeps its
  * rigid form, and its unfolding is computed only when asked for.
@@ -60,54 +66,99 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   private[kernel] given Evaluator = this
 
   /**
-   * The thunk of each compound term evaluated, by occurrence (`Occurrence`): evaluation reads only
-   * the term, the entries of its loose bound variables and the universe instantiation. Occurrences
-   * of one term over the same entries, in any environment and under any binders, share one thunk
-   * and are evaluated at most once.
+   * The constants at universe levels the session has met (`Instance`), by constant and levels. No
+   * object of the environment stands for a constant at given levels, since a head is made at each
+   * occurrence; without one owner, a constant's value would be evaluated again at each unfolding,
+   * exponentially often along a chain of definitions that each use the one before twice.
    */
-  private val delayed = Memo[Occurrence, Thunk]()
+  private val instances = Memo[(Name, List[Level]), Instance]()
 
-  /**
-   * The values of constants and of recursor rules at given levels, by constant and levels (and
-   * constructor). An instance depends only on these and on the session's environment: no object
-   * stands for a constant at given levels, since a head is made at each occurrence.
-   */
-  private val instances = Memo[(Name, List[Level]), Value]()
-  private val ruleInstances = Memo[(Name, List[Level], Name), Value]()
+  /** The levels of a program checked as it is written: its universe parameters stay parameters. */
+  private val asWritten = LevelSubstitution(Map.empty)
+
+  def instance(constant: ConstantInfo, levels: List[Level]): Instance = {
+    instances((constant.name, levels))(Instance(constant, levels))
+  }
+
+  // Programs
+
+  /** The term of `program`, its universe parameters instantiated by `levels`, evaluated when forced. */
+  def activate(program: Program, levels: LevelSubstitution): Thunk = {
+    delay(program.body, Frame(program.leaves.map(leaf => Thunk.Suspended(Suspension.Instantiated(leaf, levels)))))
+  }
+
+  /** The term of `program` as it is written. */
+  def activate(program: Program): Thunk = activate(program, asWritten)
+
+  /** A closed term, compiled for this session alone. */
+  def thunkOf(term: Expr): Thunk = activate(Program.of(term))
+
+  /** `code` in `frame`, evaluated when forced: a slot's thunk, or a thunk of its own. */
+  def delay(code: Code, frame: Frame): Thunk = code match {
+    case Code.Slot(index) => frame(index)
+    case _ => Thunk.Suspended(Suspension.Delayed(code, frame))
+  }
+
+  /** One level of the term `code` stands for in `frame`: its children are delayed in the frame. */
+  private[kernel] def node(code: Code, frame: Frame): Node = code match {
+    case Code.Slot(index) => frame(index).node
+    case Code.Application(function, argument) => Node.Application(delay(function, frame), delay(argument, frame))
+    case Code.Lambda(name, domain, body, info) => Node.Lambda(name, delay(domain, frame), close(body, frame), info)
+    case Code.Pi(name, domain, body, info) => Node.Pi(name, delay(domain, frame), close(body, frame), info)
+    case Code.Let(name, tpe, value, body) => Node.Let(name, delay(tpe, frame), delay(value, frame), close(body, frame))
+    case Code.Projection(structure, field, struct) => Node.Projection(structure, field, delay(struct, frame))
+    case Code.Share(value, body) => node(body, frame.bind(delay(value, frame)))
+  }
+
+  /** An abstraction closed in `frame`: its captures delayed there. */
+  private def close(abstraction: Abstraction, frame: Frame): Closure = {
+    Closure(abstraction, abstraction.captures.map(delay(_, frame)))
+  }
+
+  /** A leaf of a program at universe levels. */
+  private[semantic] def leafNode(leaf: Leaf, levels: LevelSubstitution): Node = leaf match {
+    case Leaf.Sort(level) => Node.Sort(level.instantiate(levels))
+    case Leaf.Constant(name, constantLevels) => Node.Constant(name, constantLevels.map(_.instantiate(levels)))
+    case Leaf.Lit(literal) => Node.Lit(literal)
+    case Leaf.Free(local) => Node.Free(variableOf(local))
+  }
+
+  /** The value of `code` in `frame`: a slot's thunk forced, or the code's node evaluated. */
+  def valueOf(code: Code, frame: Frame): Value = code match {
+    case Code.Slot(index) => frame(index).force
+    case Code.Share(value, body) => valueOf(body, frame.bind(delay(value, frame)))
+    case _ => evaluate(node(code, frame))
+  }
 
   // Evaluation
 
-  /** The value of `term`, whose bound variables `env` binds. */
-  def evaluate(term: Expr, env: Env): Value = term match {
-    case Expr.BVar(index) => env.entry(index).value.force
-    case Expr.FVar(local) => reference(local).force
-    case Expr.Sort(level) => Value.Sort(level.instantiate(env.levels))
-    case Expr.Const(name, levels) => {
-      Value.Applied(Head.Constant(name, levels.map(_.instantiate(env.levels))), Vector.empty)
+  /** The value of the term one level of which is `node`, which `Thunk.force` keeps. */
+  private[semantic] def evaluate(node: Node): Value = node match {
+    case Node.Sort(level) => Value.Sort(level)
+    case Node.Constant(name, levels) => Value.Applied(Head.Constant(name, levels), Vector.empty)
+    case Node.Lit(literal) => Value.Lit(literal)
+    case Node.Free(variable) => {
+      variable.definition.fold(Value.Applied(Head.Free(variable), Vector.empty))(_.force)
     }
-    case Expr.Lit(literal) => Value.Lit(literal)
-    case _ => delay(term, env).force
+    case Node.Application(function, argument) => apply(function.force, argument)
+    case Node.Lambda(name, domain, body, info) => Value.Lambda(name, domain, body, info)
+    case Node.Pi(name, domain, body, info) => Value.Pi(name, domain, body, info)
+    case Node.Let(_, _, value, body) => body.instance(value)
+    case Node.Projection(structure, field, struct) => project(struct, structure, field)
   }
 
-  /** `term` in `env`, evaluated when forced. */
-  def delay(term: Expr, env: Env): Thunk = term match {
-    case Expr.BVar(index) => env.entry(index).value
-    case Expr.FVar(local) => reference(local)
-    case Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => Thunk.ready(evaluate(term, env))
-    case _ => delayed(Occurrence.of(term, env))(Thunk.delayed(term, env))
-  }
+  // Variables
 
   /**
-   * The variable of a local of the checking context: its type and definition are the local's own,
-   * as thunks shared with every occurrence of the same terms.
+   * The variable of a local met as a leaf: its type and definition are the local's own, compiled
+   * once with the local and activated here.
    */
-  def variableOf(local: Local): Variable = {
-    Variable(local, delay(local.tpe, Env.empty), local.value.map(delay(_, Env.empty)))
-  }
+  def variableOf(local: Local): Variable =
+    Variable(local, activate(local.typeProgram), local.valueProgram.map(activate))
 
   /**
-   * A variable for a binder opened by inference: a fresh local of the declaration, whose syntactic
-   * type is the read-back `tpe`.
+   * A variable for a binder opened by inference or conversion: a fresh local of the declaration,
+   * whose syntactic type is the term `tpe` stands for.
    */
   def freshVariable(name: Name, tpe: Thunk, info: BinderInfo): Variable = {
     Variable(locals.fresh(name, tpe.term, info), tpe, None)
@@ -118,43 +169,12 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     Variable(locals.freshLet(name, tpe.term, definition.term), tpe, Some(definition))
   }
 
-  /** The thunk a local stands for: a variable, or, for a `let`-bound local, its ζ-reducible definition. */
-  def reference(local: Local): Thunk = referenceTo(variableOf(local))
-
-  /** The thunk a variable stands for: itself, or, for a `let`-bound one, its ζ-reducible definition. */
-  def referenceTo(variable: Variable): Thunk = variable.definition match {
-    case Some(definition) => Thunk.defined(variable, definition)
-    case None => Thunk.ready(Value.Applied(Head.Free(variable), Vector.empty))
-  }
-
-  /** The value of a delayed term, which `Thunk.force` keeps. */
-  private[semantic] def computeValue(term: Expr, env: Env): Value = term match {
-    case Expr.App(_, _) => {
-      term.arguments.foldLeft(evaluate(term.head, env))((function, argument) => apply(function, delay(argument, env)))
-    }
-    case Expr.Lambda(name, domain, body, info) => Value.Lambda(name, delay(domain, env), Closure.Body(env, body), info)
-    case Expr.Pi(name, domain, body, info) => Value.Pi(name, delay(domain, env), Closure.Body(env, body), info)
-    case Expr.Let(_, _, value, body) => evaluate(body, env :+ Entry.Untyped(delay(value, env)))
-    case Expr.Projection(structure, field, struct) => project(delay(struct, env), structure, field)
-    case Expr.BVar(_) | Expr.FVar(_) | Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => evaluate(term, env)
-  }
-
-  /** The body of `closure` with its binder instantiated by `argument`. */
-  def instance(closure: Closure, argument: Thunk): Value = closure match {
-    case Closure.Body(env, term) => evaluate(term, env :+ Entry.Untyped(argument))
-  }
-
-  /** The body of `closure` with its binder instantiated by `argument`, evaluated when forced. */
-  def delayInstance(closure: Closure, argument: Thunk): Thunk = closure match {
-    case Closure.Body(env, term) => delay(term, env :+ Entry.Untyped(argument))
-  }
-
   /*
    * (fun x => b) a ⇝ b[x := a]                 β
    * rec p⃗ m⃗ c⃗ i⃗ (k q⃗ f⃗) ⇝ rhs p⃗ m⃗ c⃗ f⃗        ι, once the major premise is supplied
    */
   def apply(function: Value, argument: Thunk): Value = function match {
-    case Value.Lambda(_, _, body, _) => instance(body, argument)
+    case Value.Lambda(_, _, body, _) => body.instance(argument)
     case Value.Applied(head, arguments) => reduceElimination(head, arguments :+ argument)
     case Value.Sort(_) | Value.Pi(_, _, _, _) | Value.Lit(_) => {
       throw IllegalStateException(s"$function is applied to an argument")
@@ -174,13 +194,16 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
 
   /** `struct.field` as a thunk, projected when forced. */
   def delayProjection(struct: Thunk, structure: Name, field: Int): Thunk = {
-    delay(Expr.Projection(structure, field, Expr.BVar(0)), Env.empty :+ Entry.Untyped(struct))
+    Thunk.Suspended(Suspension.Given(Node.Projection(structure, field, struct)))
   }
+
+  /** The constructor form of a literal (`Literal.constructorForm`), evaluated. */
+  def constructorForm(literal: Literal): Value = activate(literal.constructorProgram).force
 
   /** The field of a constructor application of `structure`; a string literal counts as its constructor form. */
   def projectConstructor(struct: Value, structure: Name, field: Int): Option[Thunk] = {
     val constructed = struct match {
-      case Value.Lit(literal: Literal.StringValue) => evaluate(literal.constructorForm, Env.empty).whnf
+      case Value.Lit(literal: Literal.StringValue) => constructorForm(literal).whnf
       case _ => struct
     }
     constructed match {
@@ -226,28 +249,24 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   /** ι: the rule of the major premise's constructor, applied to the parameters, motives, minor premises and fields. */
   private def reduceRecursor(application: RecursorArguments[Thunk], levels: List[Level]): Option[Value] = {
     val recursor = application.recursor
-    constructorForm(recursor, application.major) match {
+    asConstructorApplication(recursor, application.major) match {
       case Value.Applied(Head.Constant(constructor, _), constructed) => {
         for {
           rule <- recursor.ruleFor(constructor)
           fields <- rule.fieldsOf(constructed)
-        } yield {
-          val rhs = ruleInstances((recursor.name, levels, constructor)) {
-            evaluate(rule.rhs, Env.at(LevelSubstitution.of(recursor.levelParams, levels)))
-          }
-          (application.beforeIndices ++ fields).foldLeft(rhs)(apply)
-        }
+          rhs <- instance(recursor, levels).rule(constructor)
+        } yield (application.beforeIndices ++ fields).foldLeft(rhs)(apply)
       }
       case _ => None
     }
   }
 
   /** The major premise as a constructor application, as far as K, reduction, literals and η make it one. */
-  private def constructorForm(recursor: ConstantInfo.Recursor, major: Thunk): Value = {
+  private def asConstructorApplication(recursor: ConstantInfo.Recursor, major: Thunk): Value = {
     val candidate = if recursor.isK then constructorForK(recursor, major) else major
     candidate.force.whnf match {
-      case Value.Lit(literal: Literal.NatValue) => evaluate(literal.constructorForm, Env.empty)
-      case Value.Lit(literal: Literal.StringValue) => evaluate(literal.constructorForm, Env.empty).whnf
+      case Value.Lit(literal: Literal.NatValue) => constructorForm(literal)
+      case Value.Lit(literal: Literal.StringValue) => constructorForm(literal).whnf
       case reduced => expandStructure(recursor, reduced)
     }
   }
@@ -372,11 +391,8 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    */
   private[semantic] def computeUnfolding(value: Value): Option[Value] = value match {
     case Value.Applied(Head.Constant(name, levels), arguments) => {
-      environment.find(name).flatMap(_.unfolding).filter(_.levelParams.length == levels.length).map { unfolding =>
-        val unfolded = instances((name, levels)) {
-          evaluate(unfolding.value, Env.at(LevelSubstitution.of(unfolding.levelParams, levels)))
-        }
-        arguments.foldLeft(unfolded)(apply)
+      environment.find(name).filter(_.unfolding.exists(_.levelParams.length == levels.length)).flatMap { constant =>
+        instance(constant, levels).value.map(unfolded => arguments.foldLeft(unfolded)(apply))
       }
     }
     case _ => None
@@ -415,8 +431,8 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     case _ => None
   }
 
-  private def literalOrFail(result: Result[Expr, ResourceLimit]): Value = result match {
-    case Result.Ok(term) => evaluate(term, Env.empty)
+  private def literalOrFail(result: Result[Leaf, ResourceLimit]): Value = result match {
+    case Result.Ok(leaf) => evaluate(leafNode(leaf, asWritten))
     case Result.Err(limit) => scope.fail(KernelError.ResourceLimitExceeded(limit))
   }
 }

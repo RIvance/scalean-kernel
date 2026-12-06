@@ -4,7 +4,7 @@ import scala.annotation.tailrec
 
 import scalean.kernel.contract.{KernelError, ResourceLimit}
 import scalean.kernel.environment.{ConstantInfo, DefinitionSafety}
-import scalean.kernel.semantic.{Entry, Env, Head, Origin, Readback, Value, Variable}
+import scalean.kernel.semantic.{Head, Node, Thunk, Value, Variable}
 import scalean.kernel.term.{BinderKind, Expr, KnownNames, Level, Literal, Name}
 
 /** Whether inference verifies every premise or trusts that the term is well typed. */
@@ -13,74 +13,54 @@ enum InferenceMode {
 }
 
 /**
- * Type inference on terms in environments of values (`infer_type_core`), for a `Session`. In
- * checking mode every premise is verified; in inferring mode the term is trusted to be well typed
- * and only its type is computed. A bound variable's type is its entry's: the declared type of a
- * binder opened by checking, or the value's own type for a binding made by evaluation.
+ * Type inference on the terms thunks stand for (`infer_type_core`), for a `Session`. In checking
+ * mode every premise is verified; in inferring mode the term is trusted to be well typed and only
+ * its type is computed. A term is inferred one level at a time, from its node: the types of its
+ * children are those their thunks keep (`Thunk.checked`, `Thunk.tpe`), so a subterm the code
+ * shares is one thunk and is inferred once in each mode. A variable's type is its own; the type of
+ * a thunk made by evaluation is its value's.
  */
 trait Inference { self: Session =>
 
-  /** The type of `term` in `env`, verifying that it is well typed. */
-  def check(term: Expr, env: Env): Value = infer(term, env, InferenceMode.Checking)
+  /** The type of a closed term, verifying that it is well typed. */
+  def check(term: Expr): Value = closed(term).checked
 
-  /** The type of `term` in `env`, which is known to be well typed. */
-  def inferType(term: Expr, env: Env): Value = infer(term, env, InferenceMode.Inferring)
+  /** The type of a closed term, which is known to be well typed. */
+  def inferType(term: Expr): Value = closed(term).tpe
 
-  /**
-   * The type of `term` in `env`. The type of a compound term is kept by the thunk of its occurrence
-   * (`Thunk.checked`, `Thunk.tpe`), so every occurrence of one term over the same entries is
-   * inferred once in each mode.
-   */
-  private def infer(term: Expr, env: Env, mode: InferenceMode): Value = {
-    if term.looseBVarRange > env.size then fail(KernelError.LooseBoundVariable(term))
-    term match {
-      case Expr.BVar(_) | Expr.FVar(_) | Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => inferNode(term, env, mode)
-      case _ => {
-        mode match {
-          case InferenceMode.Checking => delay(term, env).checked
-          case InferenceMode.Inferring => delay(term, env).tpe
-        }
-      }
-    }
+  /** A closed term compiled for this session; `LooseBoundVariable` if it is not closed. */
+  private def closed(term: Expr): Thunk = {
+    if term.hasLooseBVars then fail(KernelError.LooseBoundVariable(term))
+    thunkOf(term)
   }
 
-  private[kernel] def computeType(origin: Origin): Value = typeOfOrigin(origin, InferenceMode.Inferring)
+  private[kernel] def computeType(node: Node): Value = inferNode(node, InferenceMode.Inferring)
 
-  private[kernel] def computeCheckedType(origin: Origin): Value = typeOfOrigin(origin, InferenceMode.Checking)
+  private[kernel] def computeCheckedType(node: Node): Value = inferNode(node, InferenceMode.Checking)
 
-  /** The type of what a thunk stands for: its term's, a value's own, or a variable's. */
-  private def typeOfOrigin(origin: Origin, mode: InferenceMode): Value = origin match {
-    case Origin.Delayed(env, term) => inferNode(term, env, mode)
-    case Origin.Ready(value) => value.tpe
-    case Origin.Defined(variable, _) => variable.tpe.force
+  /** The type a thunk keeps for `mode`. */
+  private def typeOf(thunk: Thunk, mode: InferenceMode): Value = mode match {
+    case InferenceMode.Checking => thunk.checked
+    case InferenceMode.Inferring => thunk.tpe
   }
 
-  /** The rule for the outermost node of `term`. */
-  private def inferNode(term: Expr, env: Env, mode: InferenceMode): Value = term match {
-    case Expr.BVar(index) => {
-      env.entry(index) match {
-        case Entry.Typed(_, tpe) => tpe.force
-        case Entry.Untyped(value) => value.tpe
-      }
-    }
-    case Expr.FVar(local) => variableOf(local).tpe.force
-    case Expr.Sort(level) => {
+  /** The rule for the term one level of which is `node`. */
+  private def inferNode(node: Node, mode: InferenceMode): Value = node match {
+    case Node.Sort(level) => {
       if mode == InferenceMode.Checking then checkLevel(level)
-      Value.Sort(level.instantiate(env.levels).succ)
+      Value.Sort(level.succ)
     }
-    case Expr.Const(name, levels) => inferConstant(name, levels.map(_.instantiate(env.levels)), mode)
-    case Expr.Lit(literal) => inferLiteral(literal)
-    case _: Expr.Lambda => inferLambda(term, env, mode)
-    case _: Expr.Pi => inferPi(term, env, mode)
-    case application: Expr.App => inferApplication(application, env, mode)
-    case _: Expr.Let => inferLet(term, env, mode)
-    case Expr.Projection(structure, field, struct) => {
-      projectionType(delay(struct, env), infer(struct, env, mode), structure, field)(readback(term, env))
+    case Node.Constant(name, levels) => inferConstant(name, levels, mode)
+    case Node.Lit(literal) => inferLiteral(literal)
+    case Node.Free(variable) => variable.tpe.force
+    case lambda: Node.Lambda => inferLambda(lambda, mode)
+    case pi: Node.Pi => inferPi(pi, mode)
+    case Node.Application(function, argument) => inferApplication(node, function, argument, mode)
+    case let: Node.Let => inferLet(let, mode)
+    case Node.Projection(structure, field, struct) => {
+      projectionType(struct, typeOf(struct, mode), structure, field)(node.term)
     }
   }
-
-  /** `term` in `env` as a term, for diagnostics. */
-  private def readback(term: Expr, env: Env): Expr = Readback.readback(delay(term, env))
 
   private def checkLevel(level: Level): Unit = {
     level.parameters.find(!levelParams.contains(_)).foreach(parameter =>
@@ -123,26 +103,23 @@ trait Inference { self: Session =>
     case _ => Value.Applied(Head.Constant(literal.typeName, Nil), Vector.empty)
   }
 
-  /** A chain of binders opened with fresh variables: the remaining term and the environment under them. */
-  final private case class Opened(body: Expr, env: Env, variables: Vector[Variable])
-
   /*
    * A : Sort ℓ    x : A ⊢ b : B
    * ───────────────────────────────── Lambda
    * fun (x : A) => b : (x : A) → B
    */
-  private def inferLambda(lambda: Expr, env: Env, mode: InferenceMode): Value = {
+  private def inferLambda(lambda: Node.Lambda, mode: InferenceMode): Value = {
     @tailrec
-    def open(term: Expr, inner: Env, variables: Vector[Variable]): Opened = term match {
-      case Expr.Lambda(name, domain, body, info) => {
-        if mode == InferenceMode.Checking then ensureSort(infer(domain, inner, mode))
-        val variable = freshVariable(name, delay(domain, inner), info)
-        open(body, inner :+ Entry.Typed(referenceTo(variable), variable.tpe), variables :+ variable)
+    def open(lambda: Node.Lambda, variables: Vector[Variable]): Value = {
+      if mode == InferenceMode.Checking then ensureSort(typeOf(lambda.domain, mode))
+      val variable = freshVariable(lambda.name, lambda.domain, lambda.info)
+      val body = lambda.body.delayInstance(variable.thunk)
+      body.node match {
+        case inner: Node.Lambda => open(inner, variables :+ variable)
+        case _ => piOver(variables :+ variable, typeOf(body, mode))
       }
-      case body => Opened(body, inner, variables)
     }
-    val opened = open(lambda, env, Vector.empty)
-    piOver(opened.variables, infer(opened.body, opened.env, mode))
+    open(lambda, Vector.empty)
   }
 
   /*
@@ -150,20 +127,21 @@ trait Inference { self: Session =>
    * ──────────────────────────────────── Pi
    * (x : A) → B : Sort (imax ℓ₁ ℓ₂)
    */
-  private def inferPi(pi: Expr, env: Env, mode: InferenceMode): Value = {
+  private def inferPi(pi: Node.Pi, mode: InferenceMode): Value = {
     @tailrec
-    def open(term: Expr, inner: Env, domainLevels: Vector[Level]): Value = term match {
-      case Expr.Pi(name, domain, body, info) => {
-        val level = ensureSort(infer(domain, inner, mode)).level
-        val variable = freshVariable(name, delay(domain, inner), info)
-        open(body, inner :+ Entry.Typed(referenceTo(variable), variable.tpe), domainLevels :+ level)
-      }
-      case body => {
-        val bodyLevel = ensureSort(infer(body, inner, mode)).level
-        Value.Sort(domainLevels.foldRight(bodyLevel)(Level.imax))
+    def open(pi: Node.Pi, domainLevels: Vector[Level]): Value = {
+      val level = ensureSort(typeOf(pi.domain, mode)).level
+      val variable = freshVariable(pi.name, pi.domain, pi.info)
+      val body = pi.body.delayInstance(variable.thunk)
+      body.node match {
+        case inner: Node.Pi => open(inner, domainLevels :+ level)
+        case _ => {
+          val bodyLevel = ensureSort(typeOf(body, mode)).level
+          Value.Sort((domainLevels :+ level).foldRight(bodyLevel)(Level.imax))
+        }
       }
     }
-    open(pi, env, Vector.empty)
+    open(pi, Vector.empty)
   }
 
   /*
@@ -171,31 +149,33 @@ trait Inference { self: Session =>
    * ──────────────────────────────────── App
    * f a : B[x := a]
    */
-  private def inferApplication(application: Expr.App, env: Env, mode: InferenceMode): Value = mode match {
-    case InferenceMode.Checking => {
-      val functionType = ensurePi(infer(application.function, env, mode))
-      val argumentType = infer(application.argument, env, mode)
+  private def inferApplication(application: Node, function: Thunk, argument: Thunk, mode: InferenceMode): Value = {
+    val functionType = ensurePi(typeOf(function, mode))
+    if mode == InferenceMode.Checking then {
+      val argumentType = typeOf(argument, mode)
       val domain = functionType.domain.force
-      val conversion = if isEagerReduction(application.argument) then ConversionMode.Eager else ConversionMode.Standard
+      val conversion = if isEagerReduction(argument) then ConversionMode.Eager else ConversionMode.Standard
       if !convertible(argumentType, domain, conversion) then {
-        fail(KernelError.ArgumentTypeMismatch(
-          readback(application, env),
-          Readback.readback(domain),
-          Readback.readback(argumentType)
-        ))
-      }
-      instance(functionType.codomain, delay(application.argument, env))
-    }
-    case InferenceMode.Inferring => {
-      application.arguments.foldLeft(infer(application.head, env, mode)) { (functionType, argument) =>
-        instance(ensurePi(functionType).codomain, delay(argument, env))
+        fail(KernelError.ArgumentTypeMismatch(application.term, domain.term, argumentType.term))
       }
     }
+    functionType.codomain.instance(argument)
   }
 
   /** `eagerReduce _ _`: its type is compared with eager reduction. */
-  private def isEagerReduction(term: Expr): Boolean = {
-    term.argumentCount == 2 && term.head.isConstantOf(KnownNames.eagerReduce)
+  private def isEagerReduction(argument: Thunk): Boolean = argument.node match {
+    case Node.Application(function, _) => {
+      function.node match {
+        case Node.Application(head, _) => {
+          head.node match {
+            case Node.Constant(name, _) => name == KnownNames.eagerReduce
+            case _ => false
+          }
+        }
+        case _ => false
+      }
+    }
+    case _ => false
   }
 
   /*
@@ -203,25 +183,26 @@ trait Inference { self: Session =>
    * ──────────────────────────────────────────────────── Let
    * let x : T := v; b : let x : T := v; B
    */
-  private def inferLet(binding: Expr, env: Env, mode: InferenceMode): Value = {
+  private def inferLet(let: Node.Let, mode: InferenceMode): Value = {
     @tailrec
-    def open(term: Expr, inner: Env, variables: Vector[Variable]): Opened = term match {
-      case Expr.Let(name, tpe, value, body) => {
-        val (declared, defined) = (delay(tpe, inner), delay(value, inner))
-        if mode == InferenceMode.Checking then {
-          ensureSort(infer(tpe, inner, mode))
-          val valueType = infer(value, inner, mode)
-          if !convertible(valueType, declared.force, ConversionMode.Standard) then {
-            fail(KernelError.LetTypeMismatch(name, Readback.readback(declared), Readback.readback(valueType)))
-          }
+    def open(let: Node.Let, variables: Vector[Variable]): Value = {
+      if mode == InferenceMode.Checking then {
+        ensureSort(typeOf(let.tpe, mode))
+        val valueType = typeOf(let.value, mode)
+        if !convertible(valueType, let.tpe.force, ConversionMode.Standard) then {
+          fail(KernelError.LetTypeMismatch(let.name, let.tpe.term, valueType.term))
         }
-        val variable = definedVariable(name, declared, defined)
-        open(body, inner :+ Entry.Typed(referenceTo(variable), declared), variables :+ variable)
       }
-      case body => Opened(body, inner, variables)
+      val variable = definedVariable(let.name, let.tpe, let.value)
+      val body = let.body.delayInstance(variable.thunk)
+      body.node match {
+        case inner: Node.Let => open(inner, variables :+ variable)
+        case _ => {
+          val bodyType = typeOf(body, mode).term
+          thunkOf(Expr.bind((variables :+ variable).map(_.local), bodyType, BinderKind.Pi, dropUnusedLets = true)).force
+        }
+      }
     }
-    val opened = open(binding, env, Vector.empty)
-    val bodyType = Readback.readback(infer(opened.body, opened.env, mode))
-    evaluate(Expr.bind(opened.variables.map(_.local), bodyType, BinderKind.Pi, dropUnusedLets = true), Env.empty)
+    open(let, Vector.empty)
   }
 }

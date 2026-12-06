@@ -27,4 +27,9 @@ object Admissibility {
   def ensureClosed(constant: Name, term: Expr)(using scope: KernelScope): Unit = {
     if term.hasFreeVariables then scope.fail(KernelError.FreeVariables(constant))
   }
+
+  /** Every bound variable of `term` is bound by one of its binders. */
+  def ensureBound(term: Expr)(using scope: KernelScope): Unit = {
+    if term.hasLooseBVars then scope.fail(KernelError.LooseBoundVariable(term))
+  }
 }

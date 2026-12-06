@@ -3,7 +3,7 @@ package scalean.kernel.typing
 import scala.annotation.tailrec
 
 import scalean.kernel.environment.{ConstructorArguments, ReducibilityHints, UnfoldingOrder}
-import scalean.kernel.semantic.{Closure, Env, Head, Origin, SyntacticEquality, TermPairs, Thunk, Value}
+import scalean.kernel.semantic.{Closure, Head, Node, TermPairs, Thunk, Value}
 import scalean.kernel.term.{BinderInfo, KnownNames, Level, LevelOrder, Literal, Name}
 
 /** How conversion treats literal arithmetic and `Bool.true` reflection on terms with free variables. */
@@ -23,8 +23,8 @@ enum ConversionMode {
  *
  * Values are in weak head normal form with cheap projections, which is what the reference computes
  * before its remaining steps. Two steps look at the unreduced terms instead, and see them through the
- * origins of thunks: the quick check on syntax, and `Bool.true` reflection, which asks whether a
- * term has free variables.
+ * nodes of thunks: the quick check on syntax (`Thunk.same`), and `Bool.true` reflection, which asks
+ * whether a term has free variables.
  *
  * The mode belongs to one query and to the comparisons that query makes itself. Comparisons that
  * evaluation makes (K-like reduction) use `isDefEq`, in standard mode, so evaluation does not depend
@@ -34,7 +34,9 @@ trait ValueConversion { self: Session =>
 
   /**
    * Pairs of terms proven equal, and pairs of applications of one definition whose arguments were
-   * found unequal (`TermPairs`), as the reference keys them by its terms. An equality depends only
+   * found unequal (`TermPairs`), as the reference keys them by its terms. Nothing else owns a pair:
+   * without the second set a comparison that fails is repeated at every level of a recursion that
+   * meets it again. An equality depends only
    * on the terms and the session's environment, so it holds whenever it was found, for every value
    * of the same terms; the second set only skips repeating a comparison that failed, as the
    * reference's failure cache does.
@@ -62,7 +64,7 @@ trait ValueConversion { self: Session =>
 
   /** Definitional equality of two thunks; pairs proven equal other than by syntax are remembered. */
   private def isDefEq(left: Thunk, right: Thunk, mode: ConversionMode): Boolean = {
-    SyntacticEquality.equal(left, right) || {
+    left.same(right) || {
       val equal = isDefEqValues(left, right, mode)
       if equal && (left.force ne right.force) then provenEqual.add(left.force, right.force)
       equal
@@ -70,7 +72,7 @@ trait ValueConversion { self: Session =>
   }
 
   private def isDefEqCore(left: Thunk, right: Thunk, mode: ConversionMode): Boolean = {
-    SyntacticEquality.equal(left, right) || isDefEqValues(left, right, mode)
+    left.same(right) || isDefEqValues(left, right, mode)
   }
 
   /** The steps of `is_def_eq_core` after the quick check on the unreduced terms. */
@@ -88,7 +90,7 @@ trait ValueConversion { self: Session =>
 
   /** The same terms, earlier proofs, and the cases decided by their shape. */
   private def quickIsDefEq(left: Value, right: Value, mode: ConversionMode): Outcome = {
-    if SyntacticEquality.equal(left, right) || provenEqual.contains(left, right) then {
+    if left.same(right) || provenEqual.contains(left, right) then {
       Outcome.Equal
     } else {
       (left, right) match {
@@ -133,8 +135,8 @@ trait ValueConversion { self: Session =>
       case Some(opened) => {
         if !isDefEq(opened.leftDomain, opened.rightDomain, mode) then false
         else {
-          val variable = referenceTo(freshVariable(opened.name, opened.rightDomain, opened.info))
-          bindersEqual(delayInstance(opened.leftBody, variable), delayInstance(opened.rightBody, variable), mode)
+          val variable = freshVariable(opened.name, opened.rightDomain, opened.info).thunk
+          bindersEqual(opened.leftBody.delayInstance(variable), opened.rightBody.delayInstance(variable), mode)
         }
       }
       case None => isDefEq(left, right, mode)
@@ -152,10 +154,9 @@ trait ValueConversion { self: Session =>
   }
 
   /** Whether the term a thunk stands for is the constant `name`, unreduced. */
-  private def standsForConstant(thunk: Thunk, name: Name): Boolean = thunk.origin match {
-    case Origin.Ready(value) => isConstant(value, name)
-    case Origin.Delayed(_, term) => term.isConstantOf(name)
-    case Origin.Defined(_, _) => false
+  private def standsForConstant(thunk: Thunk, name: Name): Boolean = thunk.node match {
+    case Node.Constant(constant, _) => constant == name
+    case _ => false
   }
 
   private def isConstant(value: Value, name: Name): Boolean = value match {
@@ -443,7 +444,7 @@ trait ValueConversion { self: Session =>
   private def stringLiteralEqual(literal: Value, other: Value, mode: ConversionMode): Outcome = (literal, other) match {
     case (Value.Lit(string: Literal.StringValue), Value.Applied(Head.Constant(name, _), Vector(_)))
     if name == KnownNames.stringOfList => {
-      val constructed = evaluate(string.constructorForm, Env.empty).whnf
+      val constructed = constructorForm(string).whnf
       Outcome.of(isDefEqCore(Thunk.ready(constructed), Thunk.ready(other), mode))
     }
     case _ => Outcome.Undecided

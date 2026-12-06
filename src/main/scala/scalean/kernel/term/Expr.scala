@@ -117,7 +117,7 @@ enum Expr {
 
   /**
    * A hash of the term's structure in which every bound variable counts alike, so that terms that
-   * differ only in the numbering of their bound variables hash alike (`LooseRenaming`).
+   * differ only in the numbering of their bound variables hash alike (the compiler's binder keys).
    */
   val shapeHash: Long = this match {
     case BVar(_) => StructuralHash.boundVariable(0)

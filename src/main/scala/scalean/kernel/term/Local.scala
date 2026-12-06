@@ -16,6 +16,12 @@ final case class LocalId(value: Long)
 final case class Local private[term] (id: LocalId, name: Name, tpe: Expr, value: Option[Expr], info: BinderInfo) {
   def toExpr: Expr = Expr.FVar(this)
 
+  /** The type, compiled when a variable of the local is first made from a term that mentions it. */
+  lazy val typeProgram: Program = Program.of(tpe)
+
+  /** The value of a `let`-bound local, compiled likewise. */
+  lazy val valueProgram: Option[Program] = value.map(Program.of)
+
   override def equals(other: Any): Boolean = other match {
     case that: Local => id == that.id
     case _ => false

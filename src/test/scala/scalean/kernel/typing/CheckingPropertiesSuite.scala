@@ -4,7 +4,6 @@ import munit.ScalaCheckSuite
 import org.scalacheck.Prop
 
 import scalean.kernel.contract.KernelError
-import scalean.kernel.semantic.Env
 import scalean.util.Result
 
 /**
@@ -32,7 +31,7 @@ final class CheckingPropertiesSuite extends ScalaCheckSuite {
   property("a well-typed term checks, at its type") {
     Prop.forAll(terms) { typed =>
       val verdict = inSession { session =>
-        session.isDefEq(session.check(typed.term, Env.empty), session.evaluate(typed.tpe, Env.empty))
+        session.isDefEq(session.check(typed.term), session.thunkOf(typed.tpe).force)
       }
       assertEquals(verdict, Result.Ok(true), typed.term)
       true
@@ -41,7 +40,7 @@ final class CheckingPropertiesSuite extends ScalaCheckSuite {
 
   property("a term with a fault is rejected, with the fault's kind of error") {
     Prop.forAll(illTyped) { fault =>
-      inSession(session => session.check(fault.term, Env.empty)) match {
+      inSession(session => session.check(fault.term)) match {
         case Result.Err(error) => assertEquals(kind(error), fault.kind, fault.term)
         case Result.Ok(tpe) => fail(s"${fault.term} is accepted at $tpe")
       }
@@ -52,7 +51,7 @@ final class CheckingPropertiesSuite extends ScalaCheckSuite {
   property("terms related by a rule are convertible, terms that differ are not, and an answer does not change") {
     Prop.forAll(pairs) { pair =>
       val answers = inSession { session =>
-        def compared = session.isDefEq(session.evaluate(pair.left, Env.empty), session.evaluate(pair.right, Env.empty))
+        def compared = session.isDefEq(session.thunkOf(pair.left).force, session.thunkOf(pair.right).force)
         (compared, compared)
       }
       answers match {
@@ -69,11 +68,11 @@ final class CheckingPropertiesSuite extends ScalaCheckSuite {
   property("weak head normalization preserves the type and the term, up to conversion") {
     Prop.forAll(terms) { typed =>
       val verdict = inSession { session =>
-        val value = session.evaluate(typed.term, Env.empty)
+        val value = session.thunkOf(typed.term).force
         val normal = value.whnf
         // The `Nat` extension computes on `let`-bound locals in `whnf`, but in conversion only in eager mode.
         val sameTerm = session.convertible(normal, value, ConversionMode.Eager)
-        (session.isDefEq(normal.tpe, session.evaluate(typed.tpe, Env.empty)), sameTerm, normal.whnf eq normal)
+        (session.isDefEq(normal.tpe, session.thunkOf(typed.tpe).force), sameTerm, normal.whnf eq normal)
       }
       assertEquals(verdict, Result.Ok((true, true, true)), typed.term)
       true

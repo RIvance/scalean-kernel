@@ -1,5 +1,7 @@
 package scalean.kernel.semantic
 
+import java.lang.ref.WeakReference
+
 import munit.{FunSuite, Location}
 
 import scalean.kernel.Prelude.*
@@ -8,7 +10,7 @@ import scalean.kernel.TestKernel
 import scalean.kernel.contract.{KernelConfig, KernelError}
 import scalean.kernel.environment.Environment
 import scalean.kernel.typing.{Session, TestSession}
-import scalean.kernel.term.{BinderInfo, Expr, Level, Literal, LocalSupply, Natural}
+import scalean.kernel.term.{BinderInfo, Code, Expr, Level, LocalSupply}
 import scalean.util.Result
 
 /** Evaluation, weak head normalization and readback of values, construct by construct. */
@@ -66,12 +68,12 @@ final class EvaluationSuite extends FunSuite {
 
   /** The term `evaluate` gives, read back. */
   private def core(term: Expr)(using Location): Expr = {
-    evaluated(evaluator => Readback.readback(evaluator.evaluate(term, Env.empty)))
+    evaluated(evaluator => evaluator.thunkOf(term).force.term)
   }
 
   /** The term `whnf` gives, read back. */
   private def normal(term: Expr)(using Location): Expr = {
-    evaluated(evaluator => Readback.readback(evaluator.evaluate(term, Env.empty).whnf))
+    evaluated(evaluator => evaluator.thunkOf(term).force.whnf.term)
   }
 
   test("β substitutes the argument in the body, whose own binders stay unevaluated") {
@@ -87,10 +89,19 @@ final class EvaluationSuite extends FunSuite {
     assertEquals(normal(first(zero, unevaluable)), zero)
     evaluated { evaluator =>
       val shared = add(natural(2), natural(3))
-      val (one, other) = (evaluator.delay(shared, Env.empty), evaluator.delay(shared, Env.empty))
-      assert(one eq other)
-      assert(one.force eq other.force)
-      val failing = evaluator.delay(unevaluable, Env.empty)
+      // A program binds a subterm it meets twice once: both arguments are one thunk.
+      val (first, second) = evaluator.thunkOf(add(shared, shared)).node match {
+        case Node.Application(function, argument) => {
+          function.node match {
+            case Node.Application(_, first) => (first, argument)
+            case other => fail(s"unexpected function $other")
+          }
+        }
+        case other => fail(s"unexpected node $other")
+      }
+      assert(first eq second)
+      assert(first.force eq second.force)
+      val failing = evaluator.thunkOf(unevaluable)
       intercept[IllegalStateException](failing.force)
     }
   }
@@ -103,17 +114,17 @@ final class EvaluationSuite extends FunSuite {
 
   test("a constant application stays rigid until it is unfolded, once") {
     evaluated { evaluator =>
-      val application = evaluator.evaluate(const("double")(const("f")(zero)), Env.empty)
-      assertEquals(Readback.readback(application), const("double")(const("f")(zero)))
+      val application = evaluator.thunkOf(const("double")(const("f")(zero))).force
+      assertEquals(application.term, const("double")(const("f")(zero)))
       val unfolded = application.unfolding.getOrElse(fail("double unfolds"))
-      assertEquals(Readback.readback(unfolded), add(const("f")(zero), const("f")(zero)))
+      assertEquals(unfolded.term, add(const("f")(zero), const("f")(zero)))
       assert(application.unfolding.exists(_ eq unfolded))
     }
   }
 
   test("theorems unfold, and opaque constants and axioms do not") {
     evaluated { evaluator =>
-      def unfolds(name: String): Boolean = evaluator.evaluate(const(name), Env.empty).unfolding.isDefined
+      def unfolds(name: String): Boolean = evaluator.thunkOf(const(name)).force.unfolding.isDefined
       assertEquals(List("zeroRefl", "hidden", "f").map(unfolds), List(true, false, false))
     }
   }
@@ -152,8 +163,8 @@ final class EvaluationSuite extends FunSuite {
     assertEquals(core(swapped), swapped)
     assertEquals(normal(swapped), natural(2))
     evaluated { evaluator =>
-      val value = evaluator.evaluate(swapped, Env.empty)
-      assertEquals(Readback.readback(evaluator.whnfCoreFull(value)), natural(2))
+      val value = evaluator.thunkOf(swapped).force
+      assertEquals(evaluator.whnfCoreFull(value).term, natural(2))
     }
   }
 
@@ -171,7 +182,7 @@ final class EvaluationSuite extends FunSuite {
     assertEquals(normal(succ(natural(41))), natural(42))
     assertEquals(core(add(natural(2), natural(3))), add(natural(2), natural(3)))
     val huge = const("Nat.pow")(natural(2), natural(BigInt(10).pow(18)))
-    TestSession.run(context)(evaluator => evaluator.evaluate(huge, Env.empty).whnf) match {
+    TestSession.run(context)(evaluator => evaluator.thunkOf(huge).force.whnf) match {
       case Result.Err(error) => assert(error.isResourceLimit, clue(error))
       case Result.Ok(value) => fail(s"$huge reduced to $value")
     }
@@ -198,30 +209,58 @@ final class EvaluationSuite extends FunSuite {
     val x = supply.fresh(name("x"), nat, BinderInfo.Default)
     val y = supply.freshLet(name("y"), nat, natural(5))
     evaluatedWith(supply) { evaluator =>
-      val application = evaluator.evaluate(add(x.toExpr, y.toExpr), Env.empty)
-      assertEquals(Readback.readback(application), add(x.toExpr, y.toExpr))
-      assertEquals(Readback.readback(evaluator.evaluate(y.toExpr, Env.empty)), natural(5))
+      val application = evaluator.thunkOf(add(x.toExpr, y.toExpr)).force
+      assertEquals(application.term, add(x.toExpr, y.toExpr))
+      assertEquals(evaluator.thunkOf(y.toExpr).force.term, natural(5))
       assertEquals(evaluator.variableOf(x), evaluator.variableOf(x))
     }
   }
 
-  test("environments bind de Bruijn indices from the innermost, and typed entries stand for their value") {
+  test("a closure holds exactly the thunks its body reads, and binds its argument after them") {
     evaluated { evaluator =>
-      import evaluator.given
-      val literal = Thunk.ready(Value.Lit(Literal.NatValue(Natural.zero)))
-      val env = Env.empty :+ Entry.Untyped(literal) :+ Entry.Typed(
-        Thunk.ready(Value.Sort(Level.Zero)),
-        Thunk.ready(Value.Sort(one))
-      )
-      assertEquals(Readback.readback(evaluator.evaluate(Expr.BVar(0), env)), prop)
-      assertEquals(Readback.readback(evaluator.evaluate(Expr.BVar(1), env)), natural(0))
-      intercept[IllegalStateException](env.entry(2))
+      val outer = lambda("x", nat)(x => lambda("y", nat)(y => add(x, y)))
+      evaluator.thunkOf(outer(const("f")(zero))).force match {
+        case Value.Lambda(_, _, body, _) => {
+          // `Nat.add x` does not mention `y`: the inner closure captures it, made once per `x`.
+          assertEquals(body.captures.map(_.term), Vector(const("Nat.add")(const("f")(zero))))
+          assertEquals(body.instance(evaluator.thunkOf(natural(1))).term, add(const("f")(zero), natural(1)))
+        }
+        case other => fail(s"unexpected value $other")
+      }
     }
+  }
+
+  test("a thunk drops its frame once its node is made") {
+    evaluated { evaluator =>
+      val (thunk, frame) = suspended(evaluator)
+      collectGarbage()
+      assert(frame.get ne null, "the frame is held until the node is made")
+      assertEquals(thunk.node.term, const("f")(zero))
+      assert(released(frame), "the thunk no longer holds its frame")
+      assertEquals(thunk.force.term, const("f")(zero))
+    }
+  }
+
+  /** `f 0` delayed in a frame only the thunk holds, and a weak reference to that frame. */
+  private def suspended(evaluator: Session): (Thunk, WeakReference[Frame]) = {
+    import evaluator.given
+    val frame = Frame(Vector(evaluator.thunkOf(const("f")), evaluator.thunkOf(zero)))
+    val thunk = Thunk.Suspended(Suspension.Delayed(Code.Application(Code.Slot(0), Code.Slot(1)), frame))
+    (thunk, WeakReference(frame))
+  }
+
+  /** How many collections a test waits for an unreachable object to be collected; one usually suffices. */
+  private val collections = 10
+
+  private def collectGarbage(): Unit = System.gc()
+
+  private def released(reference: WeakReference[?]): Boolean = {
+    Iterator.continually(collectGarbage()).take(collections).exists(_ => reference.get eq null)
   }
 
   test("evaluation failures leave through the kernel scope") {
     val result = TestSession.run(context, config = KernelConfig.of(1).get) { evaluator =>
-      evaluator.evaluate(add(natural(200), natural(200)), Env.empty).whnf
+      evaluator.thunkOf(add(natural(200), natural(200))).force.whnf
     }
     assert(result match {
       case Result.Err(KernelError.ResourceLimitExceeded(_)) => true

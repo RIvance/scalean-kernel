@@ -14,7 +14,7 @@ import scalean.kernel.environment.{
   Environment,
   ReducibilityHints
 }
-import scalean.kernel.semantic.{Entry, Env, Head, TermPairs, Thunk, Value}
+import scalean.kernel.semantic.{Head, TermPairs, Thunk, Value}
 import scalean.kernel.term.{BinderInfo, Expr, Level, LocalSupply}
 import scalean.util.Result
 
@@ -76,7 +76,7 @@ final class ValueConversionSuite extends FunSuite {
     locals: LocalSupply = LocalSupply()
   ): Result[Boolean, KernelError] = {
     TestSession.run(context, locals, List(name("u"))) { session =>
-      session.convertible(session.evaluate(left, Env.empty), session.evaluate(right, Env.empty), mode)
+      session.convertible(session.thunkOf(left).force, session.thunkOf(right).force, mode)
     }
   }
 
@@ -95,22 +95,20 @@ final class ValueConversionSuite extends FunSuite {
   test("quick check: the same term is equal without forcing it, however its value was built") {
     // Forcing this term reduces a recursor whose major premise is a literal beyond the configured bound.
     val (motive, step, major) =
-      (lambda("n", nat)(_ => nat), lambda("n", nat)(_ => lambda("r", nat)(r => r)), add(huge, Expr.BVar(0)))
+      (lambda("n", nat)(_ => nat), lambda("n", nat)(_ => lambda("r", nat)(r => r)), add(huge, zero))
     val term = const("Nat.rec", one)(motive, zero, step, major)
-    def environment(session: Session): Env = Env.empty :+ Entry.Untyped(session.delay(zero, Env.empty))
-    val forced = TestSession.run(context)(session => session.delay(term, environment(session)).force)
+    val forced = TestSession.run(context)(session => session.thunkOf(term).force)
     assert(forced match {
       case Result.Err(error) => error.isResourceLimit
       case Result.Ok(_) => false
     })
     val compared = TestSession.run(context) { session =>
       import session.given
-      val env = environment(session)
-      // The same recursor application as a term over an environment, and as a value built from its parts.
-      val parts = Vector(motive, zero, step, major).map(session.delay(_, env))
+      // The same recursor application as one program, and as a value built from parts compiled apart.
+      val parts = Vector(motive, zero, step, major).map(session.thunkOf)
       val built = Thunk.ready(Value.Applied(Head.Constant(name("Nat.rec"), List(one)), parts))
       def applied(argument: Thunk) = Value.Applied(Head.Constant(name("f"), Nil), Vector(argument))
-      session.isDefEq(applied(session.delay(term, env)), applied(built))
+      session.isDefEq(applied(session.thunkOf(term)), applied(built))
     }
     assertEquals(compared, Result.Ok(true))
   }
@@ -119,10 +117,10 @@ final class ValueConversionSuite extends FunSuite {
     val found = TestSession.run(context) { session =>
       import session.given
       val pairs = TermPairs()
-      val (one, seven) = (session.evaluate(succ(zero), Env.empty), session.evaluate(natural(7), Env.empty))
+      val (one, seven) = (session.thunkOf(succ(zero)).force, session.thunkOf(natural(7)).force)
       pairs.add(one, seven)
       // The same terms, built as values from their parts rather than evaluated.
-      val builtOne = Value.Applied(Head.Constant(name("Nat.succ"), Nil), Vector(session.delay(zero, Env.empty)))
+      val builtOne = Value.Applied(Head.Constant(name("Nat.succ"), Nil), Vector(session.thunkOf(zero)))
       val builtSeven = Value.Lit(seven.term match {
         case Expr.Lit(literal) => literal
         case other => fail(s"7 evaluates to $other")
@@ -177,7 +175,7 @@ final class ValueConversionSuite extends FunSuite {
   test("lazy δ: when the arguments differ, both sides unfold, and the failure is remembered") {
     TestSession.run(context) { session =>
       val (left, right) = (const("constant")(natural(1)), const("constant")(natural(2)))
-      def compared = session.isDefEq(session.evaluate(left, Env.empty), session.evaluate(right, Env.empty))
+      def compared = session.isDefEq(session.thunkOf(left).force, session.thunkOf(right).force)
       assert(compared)
       assert(compared)
     }
@@ -250,7 +248,7 @@ final class ValueConversionSuite extends FunSuite {
 
   test("conversion keeps its bound: computing a literal beyond it fails the session") {
     val bounded = TestSession.run(context, config = KernelConfig.of(1).get) { session =>
-      session.isDefEq(session.evaluate(power(natural(2), natural(64)), Env.empty), session.evaluate(zero, Env.empty))
+      session.isDefEq(session.thunkOf(power(natural(2), natural(64))).force, session.thunkOf(zero).force)
     }
     assert(bounded match {
       case Result.Err(error) => error.isResourceLimit

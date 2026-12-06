@@ -7,7 +7,6 @@ import scalean.kernel.TermSyntax.*
 import scalean.kernel.TestKernel
 import scalean.kernel.contract.{KernelConfig, KernelError, ProjectionError}
 import scalean.kernel.environment.{ConstantInfo, ConstantVal, Declaration, DefinitionSafety, Environment}
-import scalean.kernel.semantic.{Entry, Env, Readback, Thunk, Value}
 import scalean.kernel.term.{BinderInfo, Expr, Level, LocalSupply}
 import scalean.util.Result
 
@@ -35,7 +34,7 @@ final class ValueInferenceSuite extends FunSuite {
   /** The type of `term` checked by a session, read back. */
   private def checked(term: Expr, levelParams: List[String] = Nil, locals: LocalSupply = LocalSupply()) = {
     TestSession.run(context, locals, levelParams.map(name))(session =>
-      Readback.readback(session.check(term, Env.empty))
+      session.check(term).term
     )
   }
 
@@ -45,7 +44,7 @@ final class ValueInferenceSuite extends FunSuite {
   }
 
   private def rejection(term: Expr, safety: DefinitionSafety = DefinitionSafety.Safe)(using Location): KernelError = {
-    TestSession.run(context, safety = safety)(_.check(term, Env.empty)) match {
+    TestSession.run(context, safety = safety)(_.check(term)) match {
       case Result.Err(error) => error
       case Result.Ok(tpe) => fail(s"$term is accepted at $tpe")
     }
@@ -54,7 +53,7 @@ final class ValueInferenceSuite extends FunSuite {
   /** Whether the session finds two closed terms definitionally equal. */
   private def convertible(left: Expr, right: Expr)(using Location): Boolean = {
     TestSession.run(context)(session =>
-      session.isDefEq(session.evaluate(left, Env.empty), session.evaluate(right, Env.empty))
+      session.isDefEq(session.thunkOf(left).force, session.thunkOf(right).force)
     ) match {
       case Result.Ok(equal) => equal
       case Result.Err(error) => fail(s"conversion failed: $error")
@@ -72,14 +71,13 @@ final class ValueInferenceSuite extends FunSuite {
     assertEquals(rejection(const("Missing")), KernelError.UnknownConstant(name("Missing")))
     assertEquals(rejection(const("Nat.add", one)), KernelError.LevelArityMismatch(name("Nat.add"), 0, 1))
     assertEquals(rejection(const("hazard")), KernelError.UnsafeReference(name("hazard")))
-    assert(TestSession.run(context, safety = DefinitionSafety.Unsafe)(_.check(const("hazard"), Env.empty)).isOk)
+    assert(TestSession.run(context, safety = DefinitionSafety.Unsafe)(_.check(const("hazard"))).isOk)
   }
 
-  test("variables: a bound variable has its entry's type, a local its own; a loose one is rejected") {
+  test("variables: an opened variable has its declared type, a local its own; a loose one is rejected") {
     TestSession.run(context) { session =>
-      import session.given
-      val env = Env.empty :+ Entry.Typed(Thunk.ready(Value.Sort(Level.Zero)), Thunk.ready(Value.Sort(one)))
-      assertEquals(Readback.readback(session.check(Expr.BVar(0), env)), type0)
+      val variable = session.freshVariable(name("p"), session.thunkOf(prop), BinderInfo.Default)
+      assertEquals(variable.thunk.checked.term, prop)
     }
     val locals = LocalSupply()
     val x = locals.fresh(name("x"), nat, BinderInfo.Default)
@@ -109,8 +107,8 @@ final class ValueInferenceSuite extends FunSuite {
   test("Pi: a Π is in the imax of its domain's and codomain's sorts") {
     assertEquals(typeOf(arrow(nat, nat)), type0)
     TestSession.run(context, levelParams = List(name("u"), name("v"))) { session =>
-      val tpe = session.check(pi("a", sort(u))(_ => sort(v)), Env.empty)
-      assertEquals(Readback.readback(tpe), sort(Level.imax(u.succ, v.succ)))
+      val tpe = session.check(pi("a", sort(u))(_ => sort(v)))
+      assertEquals(tpe.term, sort(Level.imax(u.succ, v.succ)))
     }
   }
 
@@ -126,8 +124,8 @@ final class ValueInferenceSuite extends FunSuite {
       lambda("h", const("P")(const("Nat.pow")(y, natural(10))))(h => h)(supplied)
     }
     TestSession.run(context) { session =>
-      val claim = session.evaluate(const("P")(natural(1024)), Env.empty)
-      assert(session.isDefEq(session.check(proof(eager = true), Env.empty), claim))
+      val claim = session.thunkOf(const("P")(natural(1024))).force
+      assert(session.isDefEq(session.check(proof(eager = true)), claim))
     }
     assert(rejection(proof(eager = false)).isInstanceOf[KernelError.ArgumentTypeMismatch])
   }
@@ -135,7 +133,7 @@ final class ValueInferenceSuite extends FunSuite {
   test("Lit: a literal has its type, within the configured bound") {
     assertEquals(typeOf(natural(5)), nat)
     assertEquals(typeOf(string("ab")), const("String"))
-    val bounded = TestSession.run(context, config = KernelConfig.of(1).get)(_.check(natural(300), Env.empty))
+    val bounded = TestSession.run(context, config = KernelConfig.of(1).get)(_.check(natural(300)))
     assert(bounded match {
       case Result.Err(error) => error.isResourceLimit
       case Result.Ok(_) => false
@@ -160,16 +158,16 @@ final class ValueInferenceSuite extends FunSuite {
 
   test("the type of a value is that of the term it stands for; a thunk's is found without forcing it") {
     TestSession.run(context) { session =>
-      def typeOfValue(term: Expr): Expr = Readback.readback(session.evaluate(term, Env.empty).tpe)
+      def typeOfValue(term: Expr): Expr = session.thunkOf(term).force.tpe.term
       assertEquals(typeOfValue(lambda("x", nat)(succ)), arrow(nat, nat))
       assertEquals(typeOfValue(arrow(nat, prop)), type0)
       assertEquals(typeOfValue(Expr.Projection(name("Prod"), 0, const("p"))), nat)
       assertEquals(typeOfValue(const("f")(zero)), nat)
       // Forcing and normalizing this argument would exceed the literal bound; its type needs neither.
-      val huge = session.delay(const("Nat.pow")(natural(2), natural(BigInt(10).pow(18))), Env.empty)
-      assertEquals(Readback.readback(huge.tpe), nat)
-      assert(session.isProposition(session.evaluate(equality(nat, zero, zero), Env.empty)))
-      assert(!session.isProposition(session.evaluate(nat, Env.empty)))
+      val huge = session.thunkOf(const("Nat.pow")(natural(2), natural(BigInt(10).pow(18))))
+      assertEquals(huge.tpe.term, nat)
+      assert(session.isProposition(session.thunkOf(equality(nat, zero, zero)).force))
+      assert(!session.isProposition(session.thunkOf(nat).force))
     }
   }
 

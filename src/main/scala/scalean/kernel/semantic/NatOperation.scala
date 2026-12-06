@@ -1,7 +1,7 @@
 package scalean.kernel.semantic
 
 import scalean.kernel.contract.{KernelConfig, ResourceLimit}
-import scalean.kernel.term.{Expr, KnownNames, Literal, Name, Natural}
+import scalean.kernel.term.{KnownNames, Leaf, Literal, Name, Natural}
 import scalean.util.Result
 
 /**
@@ -27,7 +27,7 @@ enum NatOperation(val constantName: Name) {
   case ShiftRight extends NatOperation(KnownNames.natShiftRight)
   case Pow extends NatOperation(KnownNames.natPow)
 
-  def evaluate(left: Natural, right: Natural, config: KernelConfig): Result[Expr, ResourceLimit] = this match {
+  def evaluate(left: Natural, right: Natural, config: KernelConfig): Result[Leaf, ResourceLimit] = this match {
     case Add => NatOperation.literal(left.plus(right), config)
     case Sub => NatOperation.literal(left.monus(right), config)
     case Mul => NatOperation.literal(left.times(right), config)
@@ -62,8 +62,8 @@ object NatOperation {
   def named(name: Name): Option[NatOperation] = byName.get(name)
 
   /** A literal, if it fits the configured size. */
-  def literal(value: Natural, config: KernelConfig): Result[Expr, ResourceLimit] = {
-    if config.admitsNatLiteral(value) then Result.Ok(Expr.Lit(Literal.NatValue(value)))
+  def literal(value: Natural, config: KernelConfig): Result[Leaf, ResourceLimit] = {
+    if config.admitsNatLiteral(value) then Result.Ok(Leaf.Lit(Literal.NatValue(value)))
     else Result.Err(ResourceLimit.NatLiteralSize(value.byteSize, config.natLiteralByteLimit))
   }
 
@@ -75,7 +75,7 @@ object NatOperation {
   private def withinBound(
     resultBits: BigInt,
     config: KernelConfig
-  )(evaluation: => Natural): Result[Expr, ResourceLimit] = {
+  )(evaluation: => Natural): Result[Leaf, ResourceLimit] = {
     if resultBits > config.natLiteralBitLimit then {
       Result.Err(ResourceLimit.NatLiteralSize(
         ((resultBits + 7) / 8).min(Long.MaxValue).toLong,
@@ -86,6 +86,6 @@ object NatOperation {
     }
   }
 
-  private def boolean(value: Boolean): Expr =
-    Expr.Const(if value then KnownNames.boolTrue else KnownNames.boolFalse, Nil)
+  private def boolean(value: Boolean): Leaf =
+    Leaf.Constant(if value then KnownNames.boolTrue else KnownNames.boolFalse, Nil)
 }

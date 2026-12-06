@@ -2,22 +2,15 @@ package scalean.kernel.typing
 
 import scalean.kernel.contract.{KernelError, ProjectionError}
 import scalean.kernel.environment.{ConstantInfo, InductiveArguments}
-import scalean.kernel.semantic.{Closure, Entry, Env, Head, Readback, Thunk, Value, Variable}
-import scalean.kernel.term.{Expr, Level, LevelSubstitution, Name}
-import scalean.util.Memo
+import scalean.kernel.semantic.{Closure, Head, Thunk, Value, Variable}
+import scalean.kernel.term.{Expr, Level, Name}
 
 /**
  * The types of values, for a `Session`: the type the reference's `infer_type` gives the term a
- * value stands for, which the value keeps (`Value.tpe`). A thunk's type is found from its origin,
- * without forcing it (`Thunk.tpe`).
+ * value stands for, which the value keeps (`Value.tpe`). A thunk's type is inferred from its node,
+ * without forcing it (`Thunk.tpe`, `Inference`).
  */
 trait ValueTyping { self: Session =>
-
-  /**
-   * The types of constants at given levels, by constant and levels. A type depends only on these
-   * and on the session's environment; no object stands for a constant at given levels.
-   */
-  private val constantTypes = Memo[(Name, List[Level]), Value]()
 
   /*
    * typeOf(Sort ℓ) = Sort (succ ℓ)              typeOf((x : A) → B) = Sort (imax ℓ₁ ℓ₂)
@@ -28,16 +21,16 @@ trait ValueTyping { self: Session =>
     case Value.Lit(literal) => Value.Applied(Head.Constant(literal.typeName, Nil), Vector.empty)
     case Value.Pi(name, domain, codomain, info) => {
       val variable = freshVariable(name, domain, info)
-      val bodyLevel = sortOf(instance(codomain, referenceTo(variable))).level
+      val bodyLevel = sortOf(codomain.instance(variable.thunk)).level
       Value.Sort(Level.imax(ensureSort(domain.tpe).level, bodyLevel))
     }
-    case Value.Lambda(name, domain, Closure.Body(env, body), info) => {
+    case Value.Lambda(name, domain, body, info) => {
       val variable = freshVariable(name, domain, info)
-      piOver(Vector(variable), inferType(body, env :+ Entry.Typed(referenceTo(variable), domain)))
+      piOver(Vector(variable), body.delayInstance(variable.thunk).tpe)
     }
     case Value.Applied(head, arguments) => {
       arguments.foldLeft(typeOfHead(head)) { (functionType, argument) =>
-        instance(ensurePi(functionType).codomain, argument)
+        ensurePi(functionType).codomain.instance(argument)
       }
     }
   }
@@ -48,19 +41,12 @@ trait ValueTyping { self: Session =>
       constantType(environment.find(name).getOrElse(fail(KernelError.UnknownConstant(name))), levels)
     }
     case Head.Projection(structure, field, struct) => {
-      projectionType(
-        struct,
-        struct.tpe,
-        structure,
-        field
-      )(Expr.Projection(structure, field, Readback.readback(struct)))
+      projectionType(struct, struct.tpe, structure, field)(Expr.Projection(structure, field, struct.term))
     }
   }
 
   /** The type of a constant at `levels`, one for each of its universe parameters. */
-  def constantType(constant: ConstantInfo, levels: List[Level]): Value = constantTypes((constant.name, levels)) {
-    evaluate(constant.tpe, Env.at(LevelSubstitution.of(constant.levelParams, levels)))
-  }
+  def constantType(constant: ConstantInfo, levels: List[Level]): Value = instance(constant, levels).tpe
 
   /** The sort of a value that is a type. */
   def sortOf(tpe: Value): Value.Sort = ensureSort(tpe.tpe)
@@ -74,7 +60,7 @@ trait ValueTyping { self: Session =>
     case _ => {
       value.whnf match {
         case sort: Value.Sort => sort
-        case _ => fail(KernelError.SortExpected(Readback.readback(value)))
+        case _ => fail(KernelError.SortExpected(value.term))
       }
     }
   }
@@ -85,22 +71,20 @@ trait ValueTyping { self: Session =>
     case _ => {
       value.whnf match {
         case pi: Value.Pi => pi
-        case _ => fail(KernelError.FunctionExpected(Readback.readback(value)))
+        case _ => fail(KernelError.FunctionExpected(value.term))
       }
     }
   }
 
   /**
-   * The Π type over `variables` of `body`, a type that mentions them: the reference's `mk_pi`, by
-   * reading the body back and abstracting the variables' locals. The first domain stays the
-   * variable's own thunk.
+   * The Π type over `variables`, one or more, of `body`, a type that mentions them: the reference's
+   * `mk_pi`, by reading the body back, abstracting the variables' locals and compiling the result.
+   * The first domain stays the first variable's own thunk.
    */
   def piOver(variables: Vector[Variable], body: Value): Value = {
-    Expr.pis(variables.map(_.local), Readback.readback(body)) match {
-      case Expr.Pi(name, _, codomain, info) => {
-        Value.Pi(name, variables.head.tpe, Closure.Body(Env.empty, codomain), info)
-      }
-      case closed => evaluate(closed, Env.empty)
+    thunkOf(Expr.pis(variables.map(_.local), body.term)).force match {
+      case Value.Pi(name, _, codomain, info) => Value.Pi(name, variables.head.tpe, codomain, info)
+      case other => other
     }
   }
 
@@ -118,7 +102,7 @@ trait ValueTyping { self: Session =>
   ): Value = {
     def invalid(reason: ProjectionError): Nothing = fail(KernelError.InvalidProjection(projection, reason))
     val structureType = structType.whnf
-    def notAStructure: Nothing = invalid(ProjectionError.NotAStructure(Readback.readback(structureType)))
+    def notAStructure: Nothing = invalid(ProjectionError.NotAStructure(structureType.term))
     val (structure, levels, arguments) = structureType match {
       case Value.Applied(Head.Constant(name, levels), arguments) => (name, levels, arguments)
       case _ => notAStructure
@@ -138,24 +122,20 @@ trait ValueTyping { self: Session =>
     val afterParameters = application.parameters.foldLeft(constantType(constructor, levels)) {
       (tpe, parameter) =>
         tpe.whnf match {
-          case Value.Pi(_, _, codomain, _) => instance(codomain, parameter)
+          case Value.Pi(_, _, codomain, _) => codomain.instance(parameter)
           case _ => invalid(ProjectionError.IllFormedConstructor(constructorName))
         }
     }
     val inProposition = isProposition(structureType)
     val fieldType = (0 until fieldIndex).foldLeft(afterParameters) { (tpe, earlier) =>
       val (domain, codomain) = domainAndCodomain(tpe)
-      if dependsOnBinder(codomain) && inProposition && !isProposition(domain.force) then {
+      if codomain.mentionsArgument && inProposition && !isProposition(domain.force) then {
         invalid(ProjectionError.DataFromProposition(earlier))
       }
-      instance(codomain, delayProjection(struct, structure, earlier))
+      codomain.instance(delayProjection(struct, structure, earlier))
     }
     val (domain, _) = domainAndCodomain(fieldType)
     if inProposition && !isProposition(domain.force) then invalid(ProjectionError.DataFromProposition(fieldIndex))
     domain.force
-  }
-
-  private def dependsOnBinder(closure: Closure): Boolean = closure match {
-    case Closure.Body(_, term) => term.hasLooseBVar(0)
   }
 }

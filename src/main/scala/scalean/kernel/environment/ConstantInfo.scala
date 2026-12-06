@@ -2,7 +2,7 @@ package scalean.kernel.environment
 
 import scala.annotation.tailrec
 
-import scalean.kernel.term.{Expr, Level, LevelSubstitution, Name}
+import scalean.kernel.term.{Expr, Level, LevelSubstitution, Name, Program}
 
 /** Which of two definitions conversion unfolds first. */
 enum UnfoldingOrder {
@@ -52,10 +52,17 @@ enum QuotientKind {
 }
 
 /** Name, universe parameters and type: what every constant has. */
-final case class ConstantVal(name: Name, levelParams: List[Name], tpe: Expr)
+final case class ConstantVal(name: Name, levelParams: List[Name], tpe: Expr) {
+
+  /** The type, compiled once, when it is first checked or instantiated. */
+  lazy val typeProgram: Program = Program.of(tpe)
+}
 
 /** How a recursor reduces on one constructor: `rhs` applied to parameters, motives, minors and fields. */
 final case class RecursorRule(constructor: Name, fieldCount: Int, rhs: Expr) {
+
+  /** The right-hand side, compiled once, when the rule first reduces. */
+  lazy val program: Program = Program.of(rhs)
 
   /** The fields of an application of the rule's constructor: its last `fieldCount` arguments, if it has them. */
   def fieldsOf[A](arguments: Vector[A]): Option[Vector[A]] = {
@@ -68,6 +75,9 @@ final case class RecursorRule(constructor: Name, fieldCount: Int, rhs: Expr) {
  * the hints that order the unfolding in conversion.
  */
 final case class Unfolding(levelParams: List[Name], value: Expr, hints: ReducibilityHints) {
+
+  /** The value, compiled once, when it is first checked or unfolded. */
+  lazy val program: Program = Program.of(value)
 
   /** The value with the universe parameters replaced by `levels`, one for each parameter. */
   def instantiate(levels: List[Level]): Expr = value.instantiateLevelParams(LevelSubstitution.of(levelParams, levels))
@@ -154,7 +164,7 @@ enum ConstantInfo {
    * Opaque constants and axioms never unfold; the constants of inductive types and of the quotient
    * reduce by their own rules.
    */
-  def unfolding: Option[Unfolding] = this match {
+  lazy val unfolding: Option[Unfolding] = this match {
     case definition: Definition => Some(Unfolding(levelParams, definition.body, definition.hints))
     case theorem: Theorem => Some(Unfolding(levelParams, theorem.body, ReducibilityHints.Opaque))
     case _: Axiom | _: Opaque | _: Quotient | _: Inductive | _: Constructor | _: Recursor => None
