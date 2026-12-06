@@ -1,7 +1,6 @@
 package scalean.kernel.term
 
 import scala.annotation.tailrec
-import scala.collection.immutable.BitSet
 
 /** The verdict of a top-down search on one subterm. */
 enum Search[+A] {
@@ -57,22 +56,6 @@ enum Expr {
     case Let(_, tpe, value, body) => tpe.looseBVarRange.max(value.looseBVarRange).max(body.looseBVarRange - 1)
     case Projection(_, _, struct) => struct.looseBVarRange
     case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => 0
-  }
-
-  /**
-   * The indices of the loose bound variables that occur in this term, counted outside it. Closed
-   * terms share the empty set, and a node shares the set of a child that holds all of its own.
-   */
-  val looseBVars: BitSet = this match {
-    case BVar(index) => BitSet(index)
-    case App(function, argument) => Expr.union(function.looseBVars, argument.looseBVars)
-    case Lambda(_, domain, body, _) => Expr.union(domain.looseBVars, Expr.outside(body.looseBVars))
-    case Pi(_, domain, body, _) => Expr.union(domain.looseBVars, Expr.outside(body.looseBVars))
-    case Let(_, tpe, value, body) => {
-      Expr.union(Expr.union(tpe.looseBVars, value.looseBVars), Expr.outside(body.looseBVars))
-    }
-    case Projection(_, _, struct) => struct.looseBVars
-    case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => BitSet.empty
   }
 
   val hasFreeVariables: Boolean = this match {
@@ -243,16 +226,6 @@ enum Expr {
 
 object Expr {
   val prop: Expr = Sort(Level.Zero)
-
-  /** The union of two sets of loose bound variables; an operand that holds the other is the union. */
-  private def union(left: BitSet, right: BitSet): BitSet = {
-    if right.subsetOf(left) then left else if left.subsetOf(right) then right else left | right
-  }
-
-  /** The loose bound variables of a body under one binder, counted outside the binder. */
-  private def outside(body: BitSet): BitSet = {
-    if body.forall(_ == 0) then BitSet.empty else (body - 0).map(_ - 1)
-  }
 
   def applications(function: Expr, arguments: Iterable[Expr]): Expr = arguments.foldLeft(function)(App(_, _))
 

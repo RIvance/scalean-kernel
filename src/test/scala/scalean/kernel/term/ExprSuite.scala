@@ -1,7 +1,5 @@
 package scalean.kernel.term
 
-import scala.collection.immutable.BitSet
-
 import munit.FunSuite
 
 final class ExprSuite extends FunSuite {
@@ -35,18 +33,10 @@ final class ExprSuite extends FunSuite {
     assert(!Expr.Lambda(Name.of("x"), nat, body, BinderInfo.Default).hasLooseBVar(0))
   }
 
-  test("loose bound variables are counted outside binders, and closed terms share the empty set") {
-    val body = Expr.App(Expr.BVar(0), Expr.BVar(2))
-    assertEquals(body.looseBVars, BitSet(0, 2))
-    assertEquals(Expr.Lambda(Name.of("x"), nat, body, BinderInfo.Default).looseBVars, BitSet(1))
-    assert(Expr.Lambda(Name.of("x"), nat, Expr.App(Expr.BVar(0), nat), BinderInfo.Default).looseBVars eq BitSet.empty)
-    assert(Expr.App(body, Expr.BVar(2)).looseBVars eq body.looseBVars)
-  }
-
   test("the properties of a long spine are computed as it is built, without recursion") {
     def spine(argument: Expr): Expr = (1 to 1_000_000).foldLeft(nat)((term, _) => Expr.App(term, argument))
     val open = spine(Expr.BVar(0))
-    assertEquals((open.looseBVarRange, open.looseBVars, open.hasFreeVariables), (1, BitSet(0), false))
+    assertEquals((open.looseBVarRange, open.hasFreeVariables), (1, false))
     assertEquals(open.hashCode, spine(Expr.BVar(0)).hashCode)
     assertEquals(open.shapeHash, spine(Expr.BVar(1)).shapeHash)
     assertNotEquals(open.structuralHash, spine(Expr.BVar(1)).structuralHash)

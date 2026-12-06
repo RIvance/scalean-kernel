@@ -207,8 +207,6 @@ a term that mentions it is bound or compiled again.
 the properties of its children, in constant time and without recursion:
 
 - `looseBVarRange`: one more than the largest loose bound-variable index, zero for a closed term;
-- `looseBVars`: the set of loose bound-variable indices that occur; closed terms share the empty
-  set, and a node shares the set of a child that holds all of its own;
 - `hasFreeVariables`, `hasLevelParams`;
 - `structuralHash`, a 64-bit hash consistent with equality. Along a chain of applications each
   node's hash is one fixed function of the hash below it, and an iterated b-bit function repeats
@@ -292,8 +290,10 @@ so a program is activated at other levels by instantiating its leaves alone.
   is compiled once.
 
 Slots are counted within one frame, so code means the same wherever it occurs. A compilation's
-tables (meanings by node and scope, binders by key, the comparisons of binder bodies) belong to it
-and keep it polynomial on a DAG.
+tables (the loose bound variables of its open nodes, meanings by node and scope, binders by key,
+the comparisons of binder bodies) belong to it and keep it polynomial on a DAG. Terms keep only the
+range of their loose bound variables: which of them occur is needed by the compiler alone, and is
+found once per node it compiles.
 
 A program holds nothing of a checking session: it is a function of its term, and reading it back
 (`Program.term`) gives that term again, up to alpha-equivalence. Reading is one fold over the code,
@@ -1035,6 +1035,7 @@ No table is global, no object is pooled, and no `object` holds mutable state.
 | traversal results (§4.6) | one traversal (`NodeMemo`) | node and binder depth | a rewrite of a node depends only on the node and the depth |
 | alpha-equivalence | one comparison (`NodePairMemo`) | pair of nodes | equality of two nodes depends only on the nodes |
 | programs of constants and locals (§4.8) | lazy fields (`ConstantVal.typeProgram`, `Unfolding.program`, `RecursorRule.program`, `Local.typeProgram`, `Local.valueProgram`) | — | a program is a function of its term, which the owner holds and never changes |
+| loose bound variables of open nodes (§4.8) | one compilation | node, by identity | they are a function of the node alone |
 | meanings and binders of one compilation (§4.8) | one compilation | node and its home (the innermost scope it mentions); binder up to the renumbering of its loose variables, with the scopes they refer to | a subterm's meaning depends only on the node and the scopes its loose variables refer to |
 | equivalence of binder bodies up to loose renaming | one comparison of two binders in one compilation (`NodePairMemo`) | pair of nodes and binder depth | it depends only on the nodes, the depth and the loose variables of the two roots, fixed for the comparison |
 | terms and hashes of slots read back (`Program.Reading`) | one reading of a program or an abstraction | slot's entry and binder depth | a slot's code, frame and depth determine its term |
