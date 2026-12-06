@@ -301,6 +301,25 @@ final class ProgramSuite extends ScalaCheckSuite {
     assertEquals(Program.of(open).term, open)
   }
 
+  test("a binder entered at shifted depths is read once for each shift of what it captures") {
+    // Qⱼ = xⱼ (fun xⱼ₊₁ => xⱼ (C Qⱼ₊₁)) with C Q = Q (fun v => Q (fun v => … Q)), `width` uses of Q:
+    // each binder is entered at `width` depths from each entry into the binder around it
+    val (levels, width) = (16, 4)
+    def over(variable: Local, body: Expr): Expr = {
+      Expr.Lambda(variable.name, Expr.prop, body.abstractOver(Vector(variable)), BinderInfo.Default)
+    }
+    def chain(uses: Expr): Expr = (1 until width).foldLeft(uses)((rest, _) => apply(uses, lambda(rest)))
+    def nested(level: Int, variable: Local): Expr = {
+      if level == levels then variable.toExpr
+      else {
+        val next = supply.fresh(Name.of("x"), Expr.prop, BinderInfo.Default)
+        apply(variable.toExpr, over(next, apply(variable.toExpr, chain(nested(level + 1, next)))))
+      }
+    }
+    val term = over(local, chain(nested(0, local)))
+    assertEquals(Program.of(term).term, term)
+  }
+
   test("nested binders that each read all outer variables capture what they read") {
     // fun x₁ => f (fun x₂ => f (… (fun xₙ => x₁ + … + xₙ)) …), each lambda passed twice
     val depth = 30
