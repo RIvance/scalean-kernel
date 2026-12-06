@@ -55,7 +55,7 @@ trait Inference { self: Session =>
     case Node.Free(variable) => variable.tpe.force
     case lambda: Node.Lambda => inferLambda(lambda, mode)
     case pi: Node.Pi => inferPi(pi, mode)
-    case Node.Application(function, argument) => inferApplication(node, function, argument, mode)
+    case application: Node.Application => inferApplication(application, mode)
     case let: Node.Let => inferLet(let, mode)
     case Node.Projection(structure, field, struct) => {
       projectionType(struct, typeOf(struct, mode), structure, field)(node.term)
@@ -149,29 +149,24 @@ trait Inference { self: Session =>
    * ──────────────────────────────────── App
    * f a : B[x := a]
    */
-  private def inferApplication(application: Node, function: Thunk, argument: Thunk, mode: InferenceMode): Value = {
-    val functionType = ensurePi(typeOf(function, mode))
+  private def inferApplication(application: Node.Application, mode: InferenceMode): Value = {
+    val functionType = ensurePi(typeOf(application.function, mode))
     if mode == InferenceMode.Checking then {
-      val argumentType = typeOf(argument, mode)
+      val argumentType = typeOf(application.argument, mode)
       val domain = functionType.domain.force
-      val conversion = if isEagerReduction(argument) then ConversionMode.Eager else ConversionMode.Standard
+      val conversion = if isEagerReduction(application.argument) then ConversionMode.Eager else ConversionMode.Standard
       if !convertible(argumentType, domain, conversion) then {
         fail(KernelError.ArgumentTypeMismatch(application.term, domain.term, argumentType.term))
       }
     }
-    functionType.codomain.instance(argument)
+    functionType.codomain.instance(application.argument)
   }
 
   /** `eagerReduce _ _`: its type is compared with eager reduction. */
   private def isEagerReduction(argument: Thunk): Boolean = argument.node match {
     case Node.Application(function, _) => {
       function.node match {
-        case Node.Application(head, _) => {
-          head.node match {
-            case Node.Constant(name, _) => name == KnownNames.eagerReduce
-            case _ => false
-          }
-        }
+        case Node.Application(head, _) => head.node.isConstantOf(KnownNames.eagerReduce)
         case _ => false
       }
     }

@@ -3,7 +3,7 @@ package scalean.kernel.typing
 import scala.annotation.tailrec
 
 import scalean.kernel.environment.{ConstructorArguments, ReducibilityHints, UnfoldingOrder}
-import scalean.kernel.semantic.{Closure, Head, Node, TermPairs, Thunk, Value}
+import scalean.kernel.semantic.{Closure, Head, TermPairs, Thunk, Value}
 import scalean.kernel.term.{BinderInfo, KnownNames, Level, LevelOrder, Literal, Name}
 
 /** How conversion treats literal arithmetic and `Bool.true` reflection on terms with free variables. */
@@ -149,15 +149,9 @@ trait ValueConversion { self: Session =>
    */
   /** `Bool.true` reflection, on the unreduced terms: `true` against a term that computes to it. */
   private def reflected(left: Thunk, right: Thunk, mode: ConversionMode): Boolean = {
-    standsForConstant(right, KnownNames.boolTrue) &&
+    right.node.isConstantOf(KnownNames.boolTrue) &&
     (mode == ConversionMode.Eager || !left.hasFreeVariables) &&
     isConstant(left.force.whnf, KnownNames.boolTrue)
-  }
-
-  /** Whether the term a thunk stands for is the constant `name`, unreduced. */
-  private def standsForConstant(thunk: Thunk, name: Name): Boolean = thunk.node match {
-    case Node.Constant(constant, _) => constant == name
-    case _ => false
   }
 
   private def isConstant(value: Value, name: Name): Boolean = value match {

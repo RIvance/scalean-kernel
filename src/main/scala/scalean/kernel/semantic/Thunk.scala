@@ -26,6 +26,12 @@ enum Node {
   case Let(name: Name, tpe: Thunk, value: Thunk, body: Closure)
   case Projection(structure: Name, field: Int, struct: Thunk)
 
+  /** Whether the node is the constant `name`, at any levels. */
+  def isConstantOf(name: Name): Boolean = this match {
+    case Constant(constant, _) => constant == name
+    case _ => false
+  }
+
   /** The structural hash of the term, as `Expr.structuralHash` gives it. */
   def hash: Long = this match {
     case Sort(level) => StructuralHash.sort(level)
