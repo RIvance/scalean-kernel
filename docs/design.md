@@ -300,12 +300,14 @@ found once per node it compiles.
 A program holds nothing of a checking session: it is a function of its term, and reading it back
 (`Program.term`) gives that term again, up to alpha-equivalence. Reading is one fold over the code,
 `Program.Reading` over a `TermAlgebra`, which builds the term or only its structural hash; a slot
-is read at the binder depth where it is used, once per depth. The programs of constants and locals
-are lazy fields of them: the type of every constant (`ConstantVal.typeProgram`), the value
-δ-reduction unfolds a definition or theorem to (`Unfolding.program`), the right-hand side of each
-recursor rule (`RecursorRule.program`), and the type and value of a local. The constructor form of
-a literal is compiled where it is needed and not kept: the form of `n + 1` holds the literal `n`,
-so a literal that kept its form would keep every literal below it once counted down.
+is read at the binder depth where it is used, once per depth. A reading makes each frame once, for
+a frame and a share bound in it or for an abstraction entered from a frame at a depth, so code read
+again binds the same slots. The programs of constants and locals are lazy fields of them: the type
+of every constant (`ConstantVal.typeProgram`), the value δ-reduction unfolds a definition or
+theorem to (`Unfolding.program`), the right-hand side of each recursor rule
+(`RecursorRule.program`), and the type and value of a local. The constructor form of a literal is
+compiled where it is needed and not kept: the form of `n + 1` holds the literal `n`, so a literal
+that kept its form would keep every literal below it once counted down.
 
 ## 5. Constants and environments (`scalean.kernel.environment`)
 
@@ -1041,6 +1043,7 @@ No table is global, no object is pooled, and no `object` holds mutable state.
 | meanings and binders of one compilation (§4.8) | one compilation | node and its home (the innermost scope it mentions); binder up to the renumbering of its loose variables, with the scopes they refer to | a subterm's meaning depends only on the node and the scopes its loose variables refer to |
 | equivalence of binder bodies up to loose renaming | one comparison of two binders in one compilation (`NodePairMemo`) | pair of nodes and binder depth | it depends only on the nodes, the depth and the loose variables of the two roots, fixed for the comparison |
 | terms and hashes of slots read back (`Program.Reading`) | one reading of a program or an abstraction | slot's entry and binder depth | a slot's code, frame and depth determine its term |
+| frames of one reading (`Program.Reading`) | one reading of a program or an abstraction | frame and the code of a share bound in it; abstraction, frame and binder depth | they determine the frame's entries |
 
 **Values** (§10). A value or thunk belongs to the session that made it (`session`), and means what
 it means in that session's environment, which never changes. What the object and its session

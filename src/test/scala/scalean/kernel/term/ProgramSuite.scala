@@ -291,6 +291,16 @@ final class ProgramSuite extends ScalaCheckSuite {
     assertEquals(program.term, term)
   }
 
+  test("a slot read at several binder depths reads the shares in its code once per depth") {
+    // sᵢ₊₁ = f sᵢ (fun v => sᵢ): sᵢ is read inside sᵢ₊₁ at two depths, and holds sᵢ₋₁ as a share
+    val depth = 40
+    def nested(base: Expr): Expr = (1 to depth).foldLeft(base)((term, _) => apply(f, term, lambda(term)))
+    val closed = nested(a)
+    val open = lambda(nested(local.toExpr).abstractOver(Vector(local)))
+    assertEquals(Program.of(closed).term, closed)
+    assertEquals(Program.of(open).term, open)
+  }
+
   test("nested binders that each read all outer variables capture what they read") {
     // fun x₁ => f (fun x₂ => f (… (fun xₙ => x₁ + … + xₙ)) …), each lambda passed twice
     val depth = 30

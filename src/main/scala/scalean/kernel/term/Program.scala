@@ -42,12 +42,22 @@ object Program {
   /**
    * One reading of code back into the term it stands for, built by `algebra`: as a term, or as its
    * structural hash. A slot is read where it is used, at that place's binder depth, so its bound
-   * variables are de Bruijn indices there. The table remembers each slot's term at each depth, so
-   * that a slot used repeatedly at one depth is read once, and nothing is read at a depth where it
-   * is not used.
+   * variables are de Bruijn indices there. The tables remember each frame and each slot's term at
+   * each depth, so that a slot used repeatedly at one depth is read once, and nothing is read at a
+   * depth where it is not used.
    */
   final private[term] class Reading[A](algebra: TermAlgebra[A]) {
     private val terms = Memo[(IdentityKey[Entry[A]], Int), A]()
+
+    /**
+     * The frames this reading makes, by what determines their entries: a frame and the value of a
+     * share bound in it, or an abstraction entered from a frame at a depth. Code read again in a
+     * frame then binds the same entries and finds their terms in `terms`; with new frames at each
+     * read, the shares in a slot read at two depths would each be read twice, and shares nested in
+     * one another exponentially often.
+     */
+    private val shared = Memo[(IdentityKey[Vector[Entry[A]]], IdentityKey[Code]), Vector[Entry[A]]]()
+    private val entered = Memo[(IdentityKey[Abstraction], IdentityKey[Vector[Entry[A]]], Int), Vector[Entry[A]]]()
 
     /** The term of a program whose leaves stand for the closed terms `leaves`. */
     def root(program: Program, leaves: Vector[A]): A = read(program.body, leaves.map(Entry.Closed(_)), 0)
@@ -72,16 +82,22 @@ object Program {
         algebra.let(name, read(tpe, frame, depth), read(value, frame, depth), inside(body, frame, depth))
       }
       case Code.Projection(structure, field, struct) => algebra.projection(structure, field, read(struct, frame, depth))
-      case Code.Share(value, body) => read(body, frame :+ Entry.Term(value, frame), depth)
+      case Code.Share(value, body) => {
+        val bound = shared((IdentityKey(frame), IdentityKey(value)))(frame :+ Entry.Term(value, frame))
+        read(body, bound, depth)
+      }
     }
 
     /** The body of an abstraction closed in `frame`, under one more binder. */
     private def inside(abstraction: Abstraction, frame: Vector[Entry[A]], depth: Int): A = {
-      val captured = abstraction.captures.map {
-        case Code.Slot(index) => frame(index)
-        case capture => Entry.Term(capture, frame)
+      val inner = entered((IdentityKey(abstraction), IdentityKey(frame), depth)) {
+        val captured = abstraction.captures.map {
+          case Code.Slot(index) => frame(index)
+          case capture => Entry.Term(capture, frame)
+        }
+        captured :+ Entry.Variable(depth)
       }
-      read(abstraction.body, captured :+ Entry.Variable(depth), depth + 1)
+      read(abstraction.body, inner, depth + 1)
     }
 
     private def at(entry: Entry[A], depth: Int): A = entry match {
