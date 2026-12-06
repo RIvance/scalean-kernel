@@ -729,9 +729,15 @@ position is a violated invariant.
 - `whnfCoreFull(v)` reduces a stuck projection through `whnf` of its structure, repeatedly.
 - `v.unfolding` is the δ-unfolding of a constant application whose head unfolds at the levels it
   is given (§5): the value of the constant's instance at those levels, applied to the arguments.
-- `v.whnf` repeats `whnfCoreFull`, then the `Nat` extension (§13), then the unfolding, in a loop:
-  only the value asked for keeps its normal form, and each value unfolded on the way keeps its
-  unfolding.
+- `v.whnf` repeats `whnfCoreFull`, then the `Nat` extension (§13), then the unfolding, in a loop.
+  A core (`whnfCoreFull(v)`) that takes neither a `Nat` nor a δ step is its own normal form. The
+  normal form of any other core is remembered by the session under the core's term
+  (`normalForms`, keyed by `TermKey`: the hash, then `same`, §10.4), as the reference remembers the
+  results of `whnf` by term. Equal terms built at different places, by different code or by
+  reduction, are different values: without the table each would be reduced again, exponentially
+  often along a chain of definitions that each use an argument at two places. Only the core asked
+  for is remembered; each value unfolded on the way keeps its unfolding, and the value asked for
+  keeps its normal form.
 
 ### 10.4 Identity
 
@@ -1036,6 +1042,7 @@ table of the session, dropped with it.
 | a constant at universe levels (`Instance`: its type, value and recursor rules, lazy fields) | the session (`instances`) | constant and levels | an instance depends only on these and the session's environment; a head is made at each occurrence, so no object of the environment stands for a constant at given levels, and without one owner a constant's value would be evaluated again at every unfolding |
 | proven equalities (`provenEqual`) | the session | unordered pair of terms (`TermPairs`, given as thunks) | an equality depends only on the terms and the session's environment; a pair has no owner object |
 | failed argument comparisons in lazy δ (`unequalArguments`) | the session | unordered pair of terms (`TermPairs`, given as thunks) | only skips repeating a comparison that failed |
+| weak head normal forms of cores that take a `Nat` or δ step (`normalForms`, §10.3) | the session | the core's term (`TermKey`: hash, then `same`) | a normal form depends only on the term and the session's environment; equal terms built at different places have no owner object |
 
 A variable is made each time a session meets a local as a leaf of a program; its type and
 definition are the local's programs, activated in the session, and variables are equal iff their
@@ -1060,4 +1067,5 @@ evaluation, `whnf` and the types of values do not depend on it.
 | Eager reduction | the flag holds for every comparison made while the type of an `eagerReduce` argument is compared, including those of K-like reduction | only the comparisons of the query itself (§9); reduction compares in standard mode | a K-like reduction inside an eager query does not get eager `Nat` arithmetic; reducts never depend on the mode |
 | Conversion | the structures of two projections enter lazy δ unreduced; a chain of binders ends at the first body that is no binder syntactically; a body that does not depend on its binder is instantiated with a placeholder | values are weak head normal forms with cheap projections, so structures enter lazy δ reduced, and a chain continues through bodies that reduce to binders; every binder is opened with a variable | the same rules apply, to the reduced terms |
 | Types of λ and `let` | the body's type with `cheap_beta_reduce` | the term of the body's type (§7), whose head is in weak head normal form without δ | none for checking; such types are compared only by conversion |
+| Reduction caches | `whnf_core` and `whnf` results by term, for every input but the trivial ones | evaluation is shared by call-by-need within programs; `whnf` results by term only for cores that take a `Nat` or δ step (§10.3) | none for verdicts |
 | Terms in errors | the terms the reference's checker builds | the terms of values (§10.1): instantiated, with the head reduced where evaluation reduced it | none for verdicts |

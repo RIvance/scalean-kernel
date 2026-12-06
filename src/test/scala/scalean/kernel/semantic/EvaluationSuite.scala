@@ -140,6 +140,31 @@ final class EvaluationSuite extends FunSuite {
     }
   }
 
+  test("a term built at different places is reduced once per session, so a chain of doublings is linear") {
+    // twiceᵢ₊₁ := both twiceᵢ twiceᵢ with both f g n := f n + g n: `f n` and `g n` are built at two
+    // places of `both` and stand for one term, reached along exponentially many paths.
+    val length = 60
+    val endomorphism = arrow(nat, nat)
+    val both = definition(
+      "both",
+      arrow(endomorphism, arrow(endomorphism, endomorphism)),
+      lambda("f", endomorphism)(f => lambda("g", endomorphism)(g => lambda("n", nat)(n => add(f(n), g(n)))))
+    )
+    val names = (0 to length).map(index => s"twice$index")
+    val doublings = names.zipWithIndex.map { (twiceName, index) =>
+      definition(
+        twiceName,
+        endomorphism,
+        if index == 0 then lambda("n", nat)(n => n) else const("both")(const(names(index - 1)), const(names(index - 1)))
+      )
+    }
+    val environment = (both +: doublings).foldLeft(context)(TestKernel.admit)
+    TestSession.run(environment)(_.thunkOf(const(names.last)(natural(1))).force.whnf.term) match {
+      case Result.Ok(term) => assertEquals(term, natural(BigInt(2).pow(length)))
+      case Result.Err(error) => fail(s"evaluation failed: $error")
+    }
+  }
+
   test("theorems unfold, and opaque constants and axioms do not") {
     evaluated { evaluator =>
       def unfolds(name: String): Boolean = evaluator.thunkOf(const(name)).force.unfolding.isDefined

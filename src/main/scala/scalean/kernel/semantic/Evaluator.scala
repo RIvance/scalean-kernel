@@ -73,6 +73,14 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    */
   private val instances = Memo[(Name, List[Level]), Instance]()
 
+  /**
+   * The weak head normal forms the session has computed, by the term of the value reduced. Equal
+   * terms built at different places, by different code or by reduction, are different values, and
+   * a value keeps its normal form only for itself; without one owner by term, a definition that uses
+   * one argument twice would reduce it twice, exponentially often along a chain of such definitions.
+   */
+  private val normalForms = Memo[TermKey, Value]()
+
   /** The levels of a program checked as it is written: its universe parameters stay parameters. */
   private val asWritten = LevelSubstitution(Map.empty)
 
@@ -369,17 +377,23 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
 
   /**
    * The weak head normal form, which `Value.whnf` keeps: `whnfCoreFull`, then the `Nat` extension or
-   * δ, repeated in a loop. Only the value asked for keeps its normal form; each value unfolded on the
-   * way keeps its unfolding.
+   * δ, repeated in a loop. A core that takes neither step is its own normal form. Any other core has
+   * its normal form remembered by its term (`normalForms`), so that equal terms reduce once wherever
+   * they are built; each value unfolded on the way keeps only its unfolding.
    */
-  @tailrec
-  final private[semantic] def computeWhnf(value: Value): Value = {
+  private[semantic] def computeWhnf(value: Value): Value = {
     val core = whnfCoreFull(value)
+    if isNatComputation(core) || unfoldsByDelta(core) then normalForms(TermKey(core))(normalize(core)) else core
+  }
+
+  /** The normal form of a core: the `Nat` extension or δ, then `whnfCoreFull`, repeatedly. */
+  @tailrec
+  private def normalize(core: Value): Value = {
     reduceNat(core) match {
       case Some(literal) => literal
       case None => {
         core.unfolding match {
-          case Some(unfolded) => computeWhnf(unfolded)
+          case Some(unfolded) => normalize(whnfCoreFull(unfolded))
           case None => core
         }
       }
@@ -395,11 +409,22 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    */
   private[semantic] def computeUnfolding(value: Value): Option[Value] = value match {
     case Value.Applied(Head.Constant(name, levels), arguments) => {
-      environment.find(name).filter(_.unfolding.exists(_.levelParams.length == levels.length)).flatMap { constant =>
+      unfoldable(name, levels).flatMap { constant =>
         instance(constant, levels).value.map(unfolded => arguments.foldLeft(unfolded)(apply))
       }
     }
     case _ => None
+  }
+
+  /** Whether the value is a constant application that δ unfolds, without unfolding it. */
+  private def unfoldsByDelta(value: Value): Boolean = value match {
+    case Value.Applied(Head.Constant(name, levels), _) => unfoldable(name, levels).isDefined
+    case _ => false
+  }
+
+  /** The constant `name`, if it is a definition or theorem that unfolds at `levels`. */
+  private def unfoldable(name: Name, levels: List[Level]): Option[ConstantInfo] = {
+    environment.find(name).filter(_.unfolding.exists(_.levelParams.length == levels.length))
   }
 
   // The Nat extension
