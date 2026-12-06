@@ -42,9 +42,10 @@ source fold (one input), a replay (one run). It is private and never escapes.
 unfolding as a tree can be exponentially large. A computation that recurses into subterms
 without regard to sharing is therefore exponential in the depth of a term. This is the only
 reason the kernel memoizes (§17): derived properties are fields of each node; a traversal
-remembers its result per node and binder depth, and a comparison per pair of nodes; a value
-remembers its normal form and type, a thunk its value, and a checking session the thunks it has
-made and the equalities it has proven.
+remembers its result per node and binder depth, and a comparison per pair of nodes; a program
+binds a shared subterm once, so that it is evaluated once; a value remembers its normal form and
+type, a thunk its value, and a checking session the constants it has instantiated and the
+equalities it has proven.
 
 **Fidelity where observable.** Where the reference's choices can be observed, the kernel makes
 the same ones: generated constants are compared with exported ones structurally, so universe
@@ -64,11 +65,11 @@ configuration.
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `scalean.util` | `Result`, `Memo`, `MemoSet`, `IdentityKey`, `Duplicates`, `IndexTable` | — |
-| `scalean.kernel.term` | Names, natural numbers, levels, literals, terms and their operations | `util` |
+| `scalean.kernel.term` | Names, natural numbers, levels, literals, terms and their operations; programs, terms compiled for evaluation | `util` |
 | `scalean.kernel.environment` | Constants, declarations, the environment | `kernel.term` |
 | `scalean.kernel.contract` | What every kernel operation shares: `Admission`, `Admissibility`, `KernelError`, `KernelConfig`, `KernelScope` | `kernel.environment`, `kernel.term`, `util` |
 | `scalean.kernel.quotient` | The quotient package | `kernel.contract`, `kernel.environment` |
-| `scalean.kernel.semantic` | Values: evaluation, reduction, readback and syntactic equality; the `Nat` operations | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
+| `scalean.kernel.semantic` | Values: evaluation of programs, reduction, and the identity of the terms thunks and values stand for; the `Nat` operations | `kernel.quotient`, `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.typing` | Checking sessions on values: inference, the types of values, conversion, and the syntactic view | `kernel.semantic`, `kernel.quotient`, `kernel.contract`, `kernel.environment` |
 | `scalean.kernel.inductive` | Inductive declarations and their recursors | `kernel.typing` |
 | `scalean.kernel` | `Kernel`: admission of declarations | `kernel.inductive`, `kernel.typing`, `kernel.quotient` |
@@ -210,10 +211,11 @@ the properties of its children, in constant time and without recursion:
   after about 2^(b/2) steps; past that point every node collides with an earlier one and equality
   checks walk the chain. 64 bits put that point beyond any term that fits in memory. The hash is
   built node by node by `StructuralHash`, so that whatever stands for a term in another
-  representation (a value, a term over an environment) can hash as that term;
-- `shapeHash`, the same hash with every bound variable counted alike, consistent with
-  `LooseRenaming`: alpha-equivalence up to an order-preserving renumbering of the loose bound
-  variables, under which a term and the same term under more binders are equivalent.
+  representation (a program, a thunk, a value) can hash as that term;
+- `shapeHash`, the same hash with every bound variable counted alike, consistent with the
+  compiler's equivalence of binders (§4.8): alpha-equivalence up to an order-preserving
+  renumbering of the loose bound variables, under which a term and the same term under more
+  binders are equivalent.
 
 **Equality is alpha-equivalence**: structure with binder names and binder information ignored, as
 in Lean's `Expr.eqv`. One comparison decides each pair of nodes once.
@@ -240,6 +242,63 @@ interprets (literal types and operations, `Eq`, the quotient constants, the type
 `eagerReduce`) and the reference's naming conventions for what it generates (recursors `T.rec`,
 auxiliary types `_nested.I_k`, the elimination universe `u`, the quotient universes `u` and `v`,
 binder names of generated recursors).
+
+### 4.8 Programs
+
+```scala
+final class Program(val leaves: Vector[Leaf], val body: Code)
+
+enum Leaf {
+  case Sort(level: Level)
+  case Constant(name: Name, levels: List[Level])
+  case Lit(literal: Literal)
+  case Free(local: Local)
+}
+
+enum Code {
+  case Slot(index: Int)
+  case Application(function: Code, argument: Code)
+  case Lambda(name: Name, domain: Code, body: Abstraction, info: BinderInfo)
+  case Pi(name: Name, domain: Code, body: Abstraction, info: BinderInfo)
+  case Let(name: Name, tpe: Code, value: Code, body: Abstraction)
+  case Projection(structure: Name, field: Int, struct: Code)
+  case Share(value: Code, body: Code)
+}
+
+final class Abstraction(val captures: Vector[Code], val body: Code)
+```
+
+A program is a closed term compiled for evaluation (`Program.of`): code over the *slots* of a
+*frame*, in which sharing is explicit. A frame is one activation of a piece of code. The root frame
+holds the program's leaves; the frame of an abstraction holds its captures, then its argument;
+each `Share` met on the way binds the next slot. Leaves are the only place a universe level occurs,
+so a program is activated at other levels by instantiating its leaves alone.
+
+- **Full laziness.** A subterm that does not mention a binder is bound outside it, in the frame of
+  the innermost binder it mentions, and captured by the abstractions in between: each abstraction
+  captures exactly what its body reads, and its captures are code in the frame where it is closed.
+- **Sharing.** A subterm read more than once in a frame is bound once, by a `Share` at its
+  immediate dominator among the subterms of that frame, so that its value is made only on a path
+  that reads it; a subterm read once is written where it is read.
+- **Meanings.** Subterms are grouped by what they mean, not by the objects that hold them: a
+  subterm's meaning is its constructor over the meanings of its children, a bound variable meaning
+  the binder it refers to. Binders are equivalent up to an order-preserving renumbering of their
+  loose bound variables (`shapeHash` and a comparison of the two bodies decide it), together with
+  the binders those variables refer to, so the same binder under more binders, at other indices,
+  is compiled once.
+
+Slots are counted within one frame, so code means the same wherever it occurs. A compilation's
+tables (meanings by node and scope, binders by key, the comparisons of binder bodies) belong to it
+and keep it polynomial on a DAG.
+
+A program holds nothing of a checking session: it is a function of its term, and reading it back
+(`Program.term`) gives that term again, up to alpha-equivalence. Reading is one fold over the code,
+`Program.Reading` over a `TermAlgebra`, which builds the term or only its structural hash; a slot
+is read at the binder depth where it is used, once per depth. The programs of constants, locals
+and literals are lazy fields of them: the type of every constant (`ConstantVal.typeProgram`), the
+value δ-reduction unfolds a definition or theorem to (`Unfolding.program`), the right-hand side of
+each recursor rule (`RecursorRule.program`), the type and value of a local, and the constructor
+form of a literal.
 
 ## 5. Constants and environments (`scalean.kernel.environment`)
 
@@ -338,7 +397,7 @@ these parts call each other. Every value and thunk a session makes belongs to it
 The kernel checks the headers and values of definitions, theorems, opaque constants and axioms
 with sessions on values. The inductive module, whose outputs are syntax that is compared with the
 export, uses a session through `SyntacticView`: its judgements on closed terms, with types and weak
-head normal forms read back (§10.4), so that it walks telescopes and checks positivity on the
+head normal forms as terms (§10.1), so that it walks telescopes and checks positivity on the
 shapes the reference's terms have.
 
 Inference (`infer_type_core`) runs in a checking mode, which verifies every premise, or an
@@ -385,30 +444,31 @@ Side conditions, as in the reference:
 
 `isProposition(t)` holds when `t`'s type reduces to `Sort ℓ` with `ℓ` always zero.
 
-**Inference on values.** The rules apply to a term and the environment of its bound variables. A bound variable has its entry's type:
-the declared type of a binder opened by checking, or the value's own type for a binding made by
-evaluation. Under a λ, Π or `let`, inference opens consecutive binders with fresh variables at
-once. The type of a λ is the Π over the opened variables of the body's type, and the type of a
-`let` is the body's type under its `let`s again, unused ones dropped, as the reference's
-`mk_pi` builds them: the body's type is read back and closed over the opened locals. A
-`let`-bound variable is therefore never free in the type of the whole `let`, and that type
-reduces as a closed term.
+**Inference on nodes.** A term is checked as a program (§4.8) activated in the session: the rules
+apply to the node of a thunk (§10.1), one level of its term, whose children are thunks and closures
+with types of their own. A variable has its own type: the declared type of a binder opened by
+checking, or the type of the local it stands for. Under a λ, Π or `let`, inference opens
+consecutive binders with fresh variables at once, entering each closure with its variable. The
+type of a λ is the Π over the opened variables of the body's type, and the type of a `let` is the
+body's type under its `let`s again, unused ones dropped, as the reference's `mk_pi` builds them:
+the body's type is taken as a term, closed over the opened locals and compiled. A `let`-bound
+variable is therefore never free in the type of the whole `let`, and that type reduces as a closed
+term.
 
-**The types of values** (`Value.tpe`, `Thunk.tpe`) are those of the terms they stand for. A
-delayed thunk's type is inferred from its origin, without forcing it; a variable's is its own; an
-application's is its head's type instantiated by its arguments; a λ's is found by inferring its
-body under a fresh variable. Projections are typed by the rule above, on values: earlier fields
-enter the field types as projections of the structure, which are not computed unless needed. The
-type of a compound term at an occurrence is the type of the thunk of that occurrence
-(`Thunk.checked` in checking mode, `Thunk.tpe` in inferring mode), so every occurrence of one
-term over the same entries is inferred once.
+**The types of thunks and values** (`Thunk.tpe`, `Thunk.checked`, `Value.tpe`) are those of the
+terms they stand for. A thunk's type is inferred from its node, without forcing it; a variable's is
+its own; an application's is its head's type instantiated by its arguments; a λ's is found by
+inferring its body under a fresh variable. Projections are typed by the rule above, on values:
+earlier fields enter the field types as projections of the structure, which are not computed
+unless needed. The type of a compound term is the type of its thunk (`Thunk.checked` in checking
+mode, `Thunk.tpe` in inferring mode), so a subterm that its program shares is inferred once.
 
 ## 8. Reduction
 
 Reduction is on values (§10). Forcing a thunk computes `whnf_core` with cheap projections, which
 reduces the head without δ-unfolding:
 
-- β: a λ applied to an argument consumes it by extending its environment;
+- β: a λ applied to an argument enters its closure with the argument;
 - ζ: a `let` binds its value; a `let`-bound local stands for its value;
 - projections of constructor applications of the projected structure (a string literal is first
   expanded to its constructor form);
@@ -446,16 +506,15 @@ Recursor reduction (`inductive_reduce_rec`):
 `is_def_eq_core` step by step: the order of its steps decides which equalities are found and
 whether checking terminates. A value is already what the reference computes before its later
 steps, a weak head normal form with cheap projections. Two steps look at the unreduced terms
-instead, the quick check on syntax and `Bool.true` reflection; they see them through the origins of
+instead, the quick check on syntax and `Bool.true` reflection; they see them through the nodes of
 thunks, and comparisons of arguments, domains and bodies are made on thunks for that reason.
 
-1. **Same terms.** Two thunks or values are equal when they stand for alpha-equivalent terms:
-   the terms with their environments substituted, as the reference's instantiation builds them,
-   compared by `SyntacticEquality` without building them and without forcing anything. A bound
-   variable stands for its entry's term, so a term over an environment, the same term under more
-   binders at other indices, and a value built from the same parts are all one term. Structural
-   hashes of the instantiated terms (`Thunk.structuralHash`, `Value.structuralHash`, consistent
-   with `Expr.structuralHash`) decide most comparisons; equal hashes are confirmed by walking both
+1. **Same terms.** Two thunks or values are equal when they stand for alpha-equivalent terms, as
+   the reference's instantiation builds them: `same` (§10.4) compares their nodes without building
+   the terms and without forcing anything. A thunk stands for the term of its code with its frame
+   in place, so a subterm, the same subterm under more binders, and a value built from the same
+   parts are all one term. Structural hashes (`Thunk.hash`, `Value.hash`, consistent with
+   `Expr.structuralHash`) decide most comparisons; equal hashes are confirmed by walking both
    sides, deciding each pair of parts once. This is the reference's quick check on syntax: when
    it misses, the comparison goes on to forcing, proof irrelevance and δ, which can repeat work
    at every level of a term that is equal syntactically.
@@ -483,10 +542,10 @@ thunks, and comparisons of arguments, domains and bodies are made on thunks for 
    `String.ofList`; unit-like types. Otherwise the values are not equal.
 
 **Free variables.** Reflection and the `Nat` extension apply only to terms without free variables
-(the reference's `has_fvar`), unless in eager mode. A thunk judges this by its origin, without
-forcing it: a delayed term has free variables when it has a free local, or when a loose bound
-variable it mentions has an entry with free variables; a `let`-bound variable counts as free, as
-the reference's `let` variables do; a ready value, by its parts. The reference asks this of the
+(the reference's `has_fvar`), unless in eager mode. A thunk judges this by its node, without
+forcing it (`newestVariable`, §10.1): a term has free variables when one of its children has, a
+closure when one of its captures has; a `let`-bound variable counts as free, as the reference's
+`let` variables do. The reference asks this of the
 unreduced left side in reflection and of the reduced sides in lazy δ, and conversion on values
 asks the thunk in the first case and the forced value in the second. So `let y := 2; P (y ^ 10)`
 does not compute in standard mode, although `y`'s value is known.
@@ -502,15 +561,17 @@ eager `Nat` arithmetic. A K-like reduction whose major premise has a type such a
 eager flag holds for every comparison made during the query, performs it (§18).
 
 **Tables.** Pairs proven equal and failed comparisons of arguments are sets of unordered pairs
-of terms owned by the session (§17), given as values (`TermPairs`: a pair is equal to a pair of
-values that stand for the same terms by `SyntacticEquality`, and hashed by their structural
-hashes), as the reference keys them by its terms. An equality proven once is found again for every value of the same terms, however they
-were built.
+of terms owned by the session (§17), given as thunks (`TermPairs`: a pair is equal to a pair of
+thunks that stand for the same terms by `same`, and hashed by their structural hashes), as the
+reference keys them by its terms. As in the reference, a proven pair is recorded as it was asked,
+unreduced, and looked up both before the sides are forced and in the quick check on their values;
+a failed comparison of arguments is recorded for the two applications compared. An equality
+proven once is found again for every thunk of the same terms, however they were built.
 
 ## 10. Values (`scalean.kernel.semantic`)
 
-`scalean.kernel.semantic` is the domain sessions check on: *values*, terms evaluated into weak
-head normal form, whose parts that are not yet needed stay suspended.
+`scalean.kernel.semantic` is the domain sessions check on: *values*, programs (§4.8) evaluated into
+weak head normal form, whose parts that are not yet needed stay suspended as *thunks*.
 
 ### 10.1 Representation
 
@@ -530,10 +591,29 @@ enum Head {
   case Projection(structure: Name, field: Int, struct: Thunk)
 }
 
-enum Closure { case Body(env: Env, term: Expr) }
-enum Entry { case Untyped(value: Thunk); case Typed(value: Thunk, tpe: Thunk) }
-enum Origin { case Delayed(env: Env, term: Expr); case Ready(value: Value); case Defined(variable: Variable, definition: Thunk) }
-final class Thunk(val origin: Origin, val session: Evaluator)
+enum Node {
+  case Sort(level: Level)
+  case Constant(name: Name, levels: List[Level])
+  case Lit(literal: Literal)
+  case Free(variable: Variable)
+  case Application(function: Thunk, argument: Thunk)
+  case Lambda(name: Name, domain: Thunk, body: Closure, info: BinderInfo)
+  case Pi(name: Name, domain: Thunk, body: Closure, info: BinderInfo)
+  case Let(name: Name, tpe: Thunk, value: Thunk, body: Closure)
+  case Projection(structure: Name, field: Int, struct: Thunk)
+}
+
+enum Suspension {
+  case Delayed(code: Code, frame: Frame)
+  case Instantiated(leaf: Leaf, levels: LevelSubstitution)
+  case Given(node: Node)
+}
+
+sealed abstract class Thunk                            // Thunk.Suspended(suspension), Thunk.Evaluated(force)
+final class Frame(slots: Vector[Thunk])
+final class Closure(val abstraction: Abstraction, val captures: Vector[Thunk])
+final class Variable(val local: Local, val tpe: Thunk, val definition: Option[Thunk])
+final class Instance(constant: ConstantInfo, levels: List[Level])
 ```
 
 - A value belongs to the session that made it (`session`, a parameter outside its pattern fields,
@@ -545,25 +625,51 @@ final class Thunk(val origin: Origin, val session: Evaluator)
   projection, or a constant whose reduction is stuck; *canonical* when its head is a constructor;
   and *glued* when its head is a definition or theorem: it keeps its rigid form, and its
   unfolding is computed only when asked for.
-- A stuck projection keeps its structure as a thunk, so that readback shows the projection of the
-  unreduced structure, as `whnf_core` returns it.
-- A `Thunk` is call-by-need: its value is computed once, when first forced, by its session. It
-  keeps its origin: a term in an environment, a value that needed no computation, or a `let`-bound
-  variable with its definition, whose forcing is ζ. It also keeps the types of its term, inferred
-  and checked (§7).
-- An `Env` holds the instantiation of universe parameters and the entries of the bound
-  variables, the entry of `#0` last, in a persistent vector. An entry made by β or ζ is
-  `Untyped`; one made by checking also holds the declared type.
+- A stuck projection keeps its structure as a thunk, so that the value's term is the projection of
+  the unreduced structure, as `whnf_core` returns it.
+- A *node* is one level of the term a thunk or value stands for, its children the thunks and
+  closures that evaluation uses. It mirrors `Expr` without bound variables: inside a closure a
+  bound variable is code, and outside one it has been replaced by its thunk. A value's node reads
+  a spine as nested binary applications, as `Expr` has them.
+- A *thunk* is call-by-need. A suspended thunk is made from a suspension: code in a frame, a leaf
+  of a program at universe levels, or a node known at once (a variable, a projection that
+  reduction or conversion takes). Its node is computed from the suspension once, when first asked
+  for, and its value is the evaluation of that node, once, when first forced; evaluation and
+  identity see the same children. The node is the suspension's only reader, so the thunk drops the
+  suspension once the node is made: a thunk that has been looked at no longer holds its frame. An
+  evaluated thunk holds a value computed elsewhere: a reduct put back into a spine, a reduced side
+  of a comparison. A thunk also keeps the types of its term, inferred and checked (§7).
+- A *frame* is one activation of code (§4.8): a program's root frame holds its leaves, a
+  closure's frame its captures and then its argument, and each share met on the way binds the next
+  slot. No frame refers to another.
+- A *closure* is an abstraction closed over exactly the thunks its body reads (`captures`), with no
+  link to the frame it was closed in. Entering it with an argument makes the frame of its body.
 - A `Variable` is a local of the checking context, with its type and, for a `let`, its
-  definition, as thunks. Variables are equal iff their locals are; a local met in a term is made a
-  variable whose type and definition are the thunks of its own terms, shared by occurrence. A
+  definition, as thunks. Variables are equal iff their locals are. A local met as a leaf is made a
+  variable whose type and definition are the local's own programs, activated in the session. A
   binder opened on values gets a fresh local of the declaration's `LocalSupply`, whose syntactic
-  type is the read-back domain, so that its locals are unique within the declaration like every
+  type is the term of the domain, so that its locals are unique within the declaration like every
   other; its variable keeps the domain's thunk.
+- An `Instance` is a constant at universe levels as one session sees it: its type, the value
+  δ-reduction unfolds it to, and the right-hand sides of its recursor rules, each activated from
+  the constant's programs at those levels and evaluated once, when first needed.
 
-Terms keep de Bruijn indices. Values identify variables by their locals, which are unique within
-a declaration, rather than by de Bruijn levels, so that a value means the same in every scope:
-a table keyed by a value's identity is valid wherever the value occurs.
+Values identify variables by their locals, which are unique within a declaration, rather than by
+de Bruijn levels, so that a value means the same in every scope: a table keyed by a value's
+identity is valid wherever the value occurs.
+
+**What a thunk or value knows about its term** is computed from its node, out of what its
+children know about theirs, and kept in a lazy field: each costs one level per thunk, and a shared
+part is visited once.
+
+- `hash`: the structural hash of the term, as `Expr.structuralHash` gives it. A closure's is the
+  hash of its body as a term with the binder's variable `#0`, read from its abstraction's code
+  with the hashes of its captures (`Program.Reading`, §4.8), without building the term.
+- `newestVariable`: the free variable of the term that was opened last, if the term has one;
+  `hasFreeVariables` asks whether it has. A `let`-bound variable counts as free.
+- `term`: the term itself, its variables as their locals; a closure's body is read from its code
+  with the terms of its captures. Terms are built for error messages, for the inductive module
+  (§7), for the syntactic types of fresh locals, and for the types of λ and `let` (§7).
 
 ### 10.2 Evaluation
 
@@ -572,29 +678,38 @@ declaration's locals, and the session's `Judgements`: the types that values and 
 definitional equality, which K-like reduction and structure η need.
 
 ```text
-evaluate(#i, ρ)              = force(ρ(i))
-evaluate(x, ρ)               = the variable of the local x, or its definition for a let (ζ)
-evaluate(Sort ℓ, ρ)          = Sort(ℓ[ρ.levels])
-evaluate(c.{ℓ⃗}, ρ)           = Applied(Constant(c, ℓ⃗[ρ.levels]), [])           no δ
-evaluate(f a, ρ)             = apply(evaluate(f, ρ), delay(a, ρ))
-evaluate(fun x : A => b, ρ)  = Lambda(x, delay(A, ρ), Body(ρ, b))
-evaluate((x : A) → B, ρ)     = Pi(x, delay(A, ρ), Body(ρ, B))
-evaluate(let x := v; b, ρ)   = evaluate(b, ρ :+ Untyped(delay(v, ρ)))              ζ
-evaluate(e.i, ρ)             = project(delay(e, ρ), S, i)
+activate(P, σ)              = delay(P.body, [leaf₀ σ, …, leafₙ σ])            each leaf a suspended thunk
+delay(slot i, φ)            = φ(i)
+delay(c, φ)                 = Suspended(Delayed(c, φ))
+node(slot i, φ)             = node(φ(i))
+node(f a, φ)                = Application(delay(f, φ), delay(a, φ))
+node(fun x : A => β, φ)     = Lambda(x, delay(A, φ), close(β, φ))             Π and let likewise
+node(e.i, φ)                = Projection(S, i, delay(e, φ))
+node(share v; c, φ)         = node(c, φ :+ delay(v, φ))
+close(β, φ)                 = Closure(β, β.captures delayed in φ)
 
-apply(Lambda(_, _, Body(ρ, b)), a) = evaluate(b, ρ :+ Untyped(a))                  β
-apply(Applied(h, a⃗), a)            = Applied(h, a⃗ :+ a), reduced by ι once its major premise is supplied
-project(s, S, i)                   = the field if s is a constructor application of S (a string literal
-                                     counts as its constructor form), otherwise Applied(Projection(S, i, s), [])
+evaluate(Sort ℓ)            = Sort(ℓ)
+evaluate(c.{ℓ⃗})             = Applied(Constant(c, ℓ⃗), [])                     no δ
+evaluate(x)                 = Applied(Free(x), []), or force(definition) for a let-bound x   ζ
+evaluate(Application(f, a)) = apply(force(f), a)
+evaluate(Lambda(x, A, κ))   = Lambda(x, A, κ)                                  Π likewise
+evaluate(Let(x, T, v, κ))   = instance(κ, v)                                   ζ
+evaluate(Projection(S, i, s)) = project(s, S, i)
+
+instance(Closure(β, κ⃗), a)      = the value of β.body in the frame κ⃗ :+ a
+apply(Lambda(_, _, κ), a)       = instance(κ, a)                                β
+apply(Applied(h, a⃗), a)         = Applied(h, a⃗ :+ a), reduced by ι once its major premise is supplied
+project(s, S, i)                = the field if s is a constructor application of S (a string literal
+                                  counts as its constructor form), otherwise Applied(Projection(S, i, s), [])
 ```
 
-`delay(t, ρ)` is the thunk of `ρ(i)` for `#i`, a ready value for a sort, constant or literal,
-and otherwise a delayed thunk, one per occurrence: a term together with the universe instantiation
-(if the term has universe parameters) and the entries of the loose bound variables it mentions
-(`Occurrence`). Occurrences of a term over the same entries share one thunk whatever environment
-and binders surround them, and at whatever de Bruijn indices (terms are compared up to
-`LooseRenaming`), as the reference's instantiation leaves a term that does not mention a new
-variable untouched.
+A term is checked as its program activated in the session: the program's leaves are instantiated
+at universe levels (the declaration's own parameters, or the levels of an occurrence of a
+constant) and become the root frame. Sharing is in the code: a subterm that a program shares is
+one slot of one frame, so it is one thunk, evaluated at most once, and making a thunk looks
+nothing up. A constant's type, its unfolding and its recursor rules are activated through its
+`Instance` (§17), so that each is evaluated once per session and levels, however often the
+constant occurs.
 
 ι follows `inductive_reduce_rec` (§8): when an application of a recursor receives its major
 premise, the major's constructor form is found by K-like reduction, `whnf`, the constructor
@@ -610,20 +725,25 @@ position is a violated invariant.
 
 - `whnfCoreFull(v)` reduces a stuck projection through `whnf` of its structure, repeatedly.
 - `v.unfolding` is the δ-unfolding of a constant application whose head unfolds at the levels it
-  is given (§5): the constant's value at those levels, applied to the arguments.
+  is given (§5): the value of the constant's instance at those levels, applied to the arguments.
 - `v.whnf` repeats `whnfCoreFull`, then the `Nat` extension (§13), then the unfolding, in a loop:
   only the value asked for keeps its normal form, and each value unfolded on the way keeps its
   unfolding.
 
-### 10.4 Readback
+### 10.4 Identity
 
-`Readback.readback` turns a value into a term. It is syntactic: a thunk is read back from its
-origin, its term with the environment substituted, and never forced; a closure likewise, under
-its binder. Only the head structure that evaluation computed is new, so the readback of
-a value's `whnf` has the shape of the reference's `whnf`: a reduced head over unreduced,
-instantiated arguments. Variables read back as their locals. The term of a value or thunk is
-determined by its immutable parts, so each keeps it in a lazy field and a shared part is read back
-once; entries of an environment that a term does not mention are not read back.
+Two thunks or values are the *same* (`same`, in `Identity`) when they stand for alpha-equivalent
+unreduced terms: the reference's quick check on syntax (§9). The comparison walks both sides node
+by node and forces nothing. The same object stands for the same term, and terms whose hashes
+differ are different, so most comparisons end at the first level. Two closures of one abstraction
+are the same when their captures are, since the abstraction reads every capture; closures of
+different abstractions are entered with one fresh variable and their bodies compared. One
+comparison remembers the pairs of thunks and of closures it has passed, so that a part shared on
+both sides is compared once rather than once per path.
+
+The term of a value's `whnf` has the shape of the reference's `whnf`: a reduced head over
+unreduced, instantiated arguments, since a value's arguments are thunks, which stand for their
+unreduced terms.
 
 ## 11. Declarations
 
@@ -886,14 +1006,17 @@ Memoization exists only because terms are DAGs (§2). A cache is either a lazy f
 Every table belongs to one thread; the threads of a replay share only immutable values (§15.4).
 No table is global, no object is pooled, and no `object` holds mutable state.
 
-**Terms.** These are shared by every computation. The derived properties of a node (§4.6) are not
-memoized: they are part of the node's data, computed when it is made.
+**Terms and programs.** These are shared by every computation. The derived properties of a node
+(§4.6) are not memoized: they are part of the node's data, computed when it is made.
 
 | Memoized | Owner and lifetime | Key | Why it is valid |
 |---|---|---|---|
 | traversal results (§4.6) | one traversal (`NodeMemo`) | node and binder depth | a rewrite of a node depends only on the node and the depth |
 | alpha-equivalence | one comparison (`NodePairMemo`) | pair of nodes | equality of two nodes depends only on the nodes |
-| equivalence up to loose renaming | one comparison (`NodePairMemo`) | pair of nodes and binder depth | it depends only on the nodes, the depth and the loose variables of the two roots, fixed for the comparison |
+| programs of constants, locals and literals (§4.8) | lazy fields (`ConstantVal.typeProgram`, `Unfolding.program`, `RecursorRule.program`, `Local.typeProgram`, `Local.valueProgram`, `Literal.constructorProgram`) | — | a program is a function of its term, which the owner holds and never changes |
+| meanings and binders of one compilation (§4.8) | one compilation | node and its home (the innermost scope it mentions); binder up to the renumbering of its loose variables, with the scopes they refer to | a subterm's meaning depends only on the node and the scopes its loose variables refer to |
+| equivalence of binder bodies up to loose renaming | one comparison of two binders in one compilation (`NodePairMemo`) | pair of nodes and binder depth | it depends only on the nodes, the depth and the loose variables of the two roots, fixed for the comparison |
+| terms and hashes of slots read back (`Program.Reading`) | one reading of a program or an abstraction | slot's entry and binder depth | a slot's code, frame and depth determine its term |
 
 **Values** (§10). A value or thunk belongs to the session that made it (`session`), and means what
 it means in that session's environment, which never changes. What the object and its session
@@ -902,20 +1025,17 @@ table of the session, dropped with it.
 
 | Memoized | Owner and lifetime | Key | Why it is valid |
 |---|---|---|---|
-| forced value (`Thunk.force`) | lazy field of the thunk | — | call-by-need: computed once, by the thunk's session, from its immutable origin |
-| inferred and checked type (`Thunk.tpe`, `Thunk.checked`) | lazy fields of the thunk | — | inference reads only the origin's term, its entries (values and types) and the session's environment, safety and universe parameters |
+| node and forced value (`Thunk.node`, `Thunk.force`) | lazy fields of the thunk | — | call-by-need: computed once, by the thunk's session, from its immutable suspension, which is dropped once the node is made |
+| inferred and checked type (`Thunk.tpe`, `Thunk.checked`) | lazy fields of the thunk | — | inference reads only the thunk's node, what its children keep, and the session's environment, safety and universe parameters |
 | weak head normal form, unfolding, type (`Value.whnf`, `Value.unfolding`, `Value.tpe`) | lazy fields of the value | — | functions of the value's parts in its session's environment; no mode enters them (§9) |
-| free variables, structural hash, term (`Thunk.hasFreeVariables`, `structuralHash`, `term`; `Value.structuralHash`, `term`; `Closure.structuralHash`) | lazy fields | — | properties of the immutable origin, parts, or environment and term; readback does not read back an entry the term does not mention |
-| hashes of instantiated terms within one term | one hash computation, under one environment (`NodeMemo`) | node and binder depth | environments never change their entries; no single object stands for a node in an environment at a depth |
-| syntactic comparisons | one comparison | pair of views, by the identity of their parts (`View.Key`) | the parts of thunks and values never change |
-| thunks of compound terms (`delayed`) | the session | occurrence (`Occurrence`) | evaluation reads only the term, the entries of its loose bound variables and the universe instantiation; this table shares one thunk between occurrences in different environments, which no single object can |
-| values of constants and recursor rules at given levels (`instances`, `ruleInstances`) | the session | constant and levels (and constructor) | an instance depends only on these and the session's environment; a head is made at each occurrence, so no object stands for a constant at given levels |
-| types of constants at given levels (`constantTypes`) | the session | constant and levels | likewise |
-| proven equalities (`provenEqual`) | the session | unordered pair of terms (`TermPairs`) | an equality depends only on the terms and the session's environment; a pair has no owner object |
-| failed argument comparisons in lazy δ (`unequalArguments`) | the session | unordered pair of terms (`TermPairs`) | only skips repeating a comparison that failed |
+| hash, newest free variable, term (`Thunk.hash`, `newestVariable`, `term`; the same of `Value` and `Closure`) | lazy fields | — | functions of the node, or of a closure's code and captures, built from what the children keep |
+| the pairs one identity comparison has passed (§10.4) | one comparison | pair of thunks or of closures, by identity | thunks and closures never change; a pair met again holds, since a failure ends the comparison |
+| a constant at universe levels (`Instance`: its type, value and recursor rules, lazy fields) | the session (`instances`) | constant and levels | an instance depends only on these and the session's environment; a head is made at each occurrence, so no object of the environment stands for a constant at given levels, and without one owner a constant's value would be evaluated again at every unfolding |
+| proven equalities (`provenEqual`) | the session | unordered pair of terms (`TermPairs`, given as thunks) | an equality depends only on the terms and the session's environment; a pair has no owner object |
+| failed argument comparisons in lazy δ (`unequalArguments`) | the session | unordered pair of terms (`TermPairs`, given as thunks) | only skips repeating a comparison that failed |
 
-A variable is made each time a session meets a local in a term; its type and definition are the
-thunks of the local's own terms, shared through `delayed`, and variables are equal iff their
+A variable is made each time a session meets a local as a leaf of a program; its type and
+definition are the local's programs, activated in the session, and variables are equal iff their
 locals are, so no table of variables is needed.
 
 The quotient package's signatures are built once, with locals of a supply that is not kept; the
@@ -936,5 +1056,5 @@ evaluation, `whnf` and the types of values do not depend on it.
 | `mdata`, `let` non-dependence | kept in terms | dropped when reading | none for checking |
 | Eager reduction | the flag holds for every comparison made while the type of an `eagerReduce` argument is compared, including those of K-like reduction | only the comparisons of the query itself (§9); reduction compares in standard mode | a K-like reduction inside an eager query does not get eager `Nat` arithmetic; reducts never depend on the mode |
 | Conversion | the structures of two projections enter lazy δ unreduced; a chain of binders ends at the first body that is no binder syntactically; a body that does not depend on its binder is instantiated with a placeholder | values are weak head normal forms with cheap projections, so structures enter lazy δ reduced, and a chain continues through bodies that reduce to binders; every binder is opened with a variable | the same rules apply, to the reduced terms |
-| Types of λ and `let` | the body's type with `cheap_beta_reduce` | the body's type read back from its value (§7), whose head is in weak head normal form without δ | none for checking; such types are compared only by conversion |
-| Terms in errors | the terms the reference's checker builds | readbacks of values (§10.4): instantiated, with the head reduced where evaluation reduced it | none for verdicts |
+| Types of λ and `let` | the body's type with `cheap_beta_reduce` | the term of the body's type (§7), whose head is in weak head normal form without δ | none for checking; such types are compared only by conversion |
+| Terms in errors | the terms the reference's checker builds | the terms of values (§10.1): instantiated, with the head reduced where evaluation reduced it | none for verdicts |
