@@ -13,7 +13,7 @@ import scalean.kernel.typing.{Session, TestSession}
 import scalean.kernel.term.{BinderInfo, Code, Expr, Level, LocalSupply}
 import scalean.util.Result
 
-/** Evaluation, weak head normalization and readback of values, construct by construct. */
+/** Evaluation, weak head normalization and the terms of values, construct by construct. */
 final class EvaluationSuite extends FunSuite {
   private val (truth, wrapped, box) = (const("True"), const("Wrapped"), const("Box"))
   private val pair = const("Prod.mk", Level.Zero, Level.Zero)(nat, nat, natural(1), natural(2))
@@ -106,7 +106,7 @@ final class EvaluationSuite extends FunSuite {
     }
   }
 
-  test("ζ binds the value of a let in the environment") {
+  test("ζ binds the value of a let for its body") {
     assertEquals(core(let("x", nat, natural(4))(x => const("double")(x))), const("double")(natural(4)))
     assertEquals(normal(let("x", nat, natural(4))(x => const("double")(x))), natural(8))
     assertEquals(core(let("x", nat, natural(4))(x => x)), natural(4))
@@ -119,6 +119,24 @@ final class EvaluationSuite extends FunSuite {
       val unfolded = application.unfolding.getOrElse(fail("double unfolds"))
       assertEquals(unfolded.term, add(const("f")(zero), const("f")(zero)))
       assert(application.unfolding.exists(_ eq unfolded))
+    }
+  }
+
+  test("a constant is instantiated once per session, so a chain of definitions unfolds in linear time") {
+    // chainᵢ₊₂ := chainᵢ₊₁ + chainᵢ: the value of the last one reaches the first along exponentially many paths.
+    val length = 60
+    val names = (0 to length).map(index => s"chain$index")
+    val chain = names.zipWithIndex.map { (chainName, index) =>
+      definition(
+        chainName,
+        nat,
+        if index < 2 then natural(1) else add(const(names(index - 1)), const(names(index - 2)))
+      )
+    }
+    val fibonacci = LazyList.iterate((BigInt(1), BigInt(1)))((current, next) => (next, current + next)).map(_._1)
+    TestSession.run(chain.foldLeft(context)(TestKernel.admit))(_.thunkOf(const(names.last)).force.whnf.term) match {
+      case Result.Ok(term) => assertEquals(term, natural(fibonacci(length)))
+      case Result.Err(error) => fail(s"evaluation failed: $error")
     }
   }
 
@@ -197,7 +215,7 @@ final class EvaluationSuite extends FunSuite {
     assertEquals(normal(data(string("ab"))), characters)
   }
 
-  test("readback substitutes environments into closures, under their binder") {
+  test("the term of a closure has its captures in place, under its binder") {
     val outer = lambda("x", nat)(x => lambda("y", nat)(y => add(x, y)))
     assertEquals(core(outer(const("f")(zero))), lambda("y", nat)(y => add(const("f")(zero), y)))
     val dependent = lambda("x", nat)(x => pi("y", nat)(_ => equality(nat, x, x)))
