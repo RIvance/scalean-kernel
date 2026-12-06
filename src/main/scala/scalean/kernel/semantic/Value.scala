@@ -123,6 +123,9 @@ final class Variable private[semantic] (val local: Local, val tpe: Thunk, val de
   /** The variable as a term: forcing it is ζ to its definition for a `let`-bound variable, and neutral otherwise. */
   lazy val thunk: Thunk = Thunk.Suspended(Suspension.Given(Node.Free(this)))
 
+  /** Whether the variable was opened after `other`: locals are numbered in the order they are made. */
+  def isOpenedAfter(other: Variable): Boolean = local.id.value > other.local.id.value
+
   override def equals(other: Any): Boolean = other match {
     case that: Variable => local == that.local
     case _ => false
@@ -135,7 +138,7 @@ object Variable {
 
   /** The variable opened later, of two that may be missing. */
   def newest(first: Option[Variable], second: Option[Variable]): Option[Variable] = (first, second) match {
-    case (Some(left), Some(right)) => if left.local.id.value >= right.local.id.value then first else second
+    case (Some(left), Some(right)) => if right.isOpenedAfter(left) then second else first
     case _ => first.orElse(second)
   }
 }

@@ -4,8 +4,8 @@ import scala.annotation.tailrec
 
 import scalean.kernel.contract.{KernelError, ResourceLimit}
 import scalean.kernel.environment.{ConstantInfo, DefinitionSafety}
-import scalean.kernel.semantic.{Head, Node, Thunk, Value, Variable}
-import scalean.kernel.term.{BinderKind, Expr, KnownNames, Level, Literal, Name}
+import scalean.kernel.semantic.{Closure, Head, Node, Thunk, Value, Variable}
+import scalean.kernel.term.{Expr, KnownNames, Level, Literal, Name}
 
 /** Whether inference verifies every premise or trusts that the term is well typed. */
 enum InferenceMode {
@@ -182,10 +182,12 @@ trait Inference { self: Session =>
    * T : Sort ℓ    v : T′    T ≡ T′    x : T := v ⊢ b : B
    * ──────────────────────────────────────────────────── Let
    * let x : T := v; b : let x : T := v; B
+   *
+   * The type of the whole is evaluated, as every type is: B with v for x, by closing B over x.
    */
   private def inferLet(let: Node.Let, mode: InferenceMode): Value = {
     @tailrec
-    def open(let: Node.Let, variables: Vector[Variable]): Value = {
+    def open(let: Node.Let, bindings: Vector[(Variable, Thunk)]): Value = {
       if mode == InferenceMode.Checking then {
         ensureSort(typeOf(let.tpe, mode))
         val valueType = typeOf(let.value, mode)
@@ -196,10 +198,11 @@ trait Inference { self: Session =>
       val variable = definedVariable(let.name, let.tpe, let.value)
       val body = let.body.delayInstance(variable.thunk)
       body.node match {
-        case inner: Node.Let => open(inner, variables :+ variable)
+        case inner: Node.Let => open(inner, bindings :+ (variable -> let.value))
         case _ => {
-          val bodyType = typeOf(body, mode).term
-          thunkOf(Expr.bind((variables :+ variable).map(_.local), bodyType, BinderKind.Pi, dropUnusedLets = true)).force
+          (bindings :+ (variable -> let.value)).foldRight(typeOf(body, mode)) { case ((bound, definition), tpe) =>
+            Closure.over(bound, tpe).instance(definition)
+          }
         }
       }
     }

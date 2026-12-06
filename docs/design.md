@@ -199,7 +199,9 @@ instantiating it with a fresh `Local`: a free variable that carries its name, it
 `let`, its value. No separate local context exists, and every open term mentions only locals that
 are unique within the declaration being checked. Locals are equal iff their ids are; ids come from
 a `LocalSupply` that belongs to the admission of one declaration. Every admitted constant is
-closed, so locals never outlive their declaration.
+closed, so locals never outlive their declaration. A local's type and value are built when first
+asked for: a local opened on values (§10.1) has them as values, and needs them as terms only when
+a term that mentions it is bound or compiled again.
 
 **Derived properties.** Each node holds as data, computed when it is made from its own fields and
 the properties of its children, in constant time and without recursion:
@@ -223,11 +225,11 @@ the properties of its children, in constant time and without recursion:
 in Lean's `Expr.eqv`. One comparison decides each pair of nodes once.
 
 **Binding.** `instantiate`, `instantiateReversed`, `abstractOver`, `liftLooseBVars`,
-`lowerLooseBVars`, `instantiateLevelParams` and `rewrite` are one traversal: a rule decides a
-subterm outright or lets the traversal descend into it. A subterm without the variables the
-operation touches (by the derived properties) is its own result; a node reached again at the same
-binder depth reuses its result; a node whose children are unchanged is kept. `Expr.pis` and
-`Expr.lambdas` close a telescope of locals with binders; a `let`-bound local becomes a `let`.
+`instantiateLevelParams` and `rewrite` are one traversal: a rule decides a subterm outright or lets
+the traversal descend into it. A subterm without the variables the operation touches (by the
+derived properties) is its own result; a node reached again at the same binder depth reuses its
+result; a node whose children are unchanged is kept. `Expr.pis` and `Expr.lambdas` close a
+telescope of locals with binders; a `let`-bound local becomes a `let`.
 Queries are traversals of the same kind: `existsSubterm`, and `collect`, a top-down search whose
 selector finds a value at a subterm, skips it, or descends. A search visits each node once per
 binder depth and yields the findings in the order of their first occurrence (function before
@@ -452,11 +454,12 @@ apply to the node of a thunk (§10.1), one level of its term, whose children are
 with types of their own. A variable has its own type: the declared type of a binder opened by
 checking, or the type of the local it stands for. Under a λ, Π or `let`, inference opens
 consecutive binders with fresh variables at once, entering each closure with its variable. The
-type of a λ is the Π over the opened variables of the body's type, and the type of a `let` is the
-body's type under its `let`s again, unused ones dropped, as the reference's `mk_pi` builds them:
-the body's type is taken as a term, closed over the opened locals and compiled. A `let`-bound
-variable is therefore never free in the type of the whole `let`, and that type reduces as a closed
-term.
+type of a λ is the Π over the opened variables of the body's type, as the reference's `mk_pi`
+builds it: each domain is its variable's type, and each codomain the type within closed over its
+variable (§10.2). The type of a `let` is the body's type under its `let`s again, evaluated: the
+body's type closed over each `let`-bound variable, innermost first, and entered with its value. A
+`let`-bound variable is therefore never free in the type of the whole `let`, and that type reduces
+as a closed term.
 
 **The types of thunks and values** (`Thunk.tpe`, `Thunk.checked`, `Value.tpe`) are those of the
 terms they stand for. A thunk's type is inferred from its node, without forcing it; a variable's is
@@ -650,9 +653,9 @@ final class Instance(constant: ConstantInfo, levels: List[Level])
 - A `Variable` is a local of the checking context, with its type and, for a `let`, its
   definition, as thunks. Variables are equal iff their locals are. A local met as a leaf is made a
   variable whose type and definition are the local's own programs, activated in the session. A
-  binder opened on values gets a fresh local of the declaration's `LocalSupply`, whose syntactic
-  type is the term of the domain, so that its locals are unique within the declaration like every
-  other; its variable keeps the domain's thunk.
+  binder opened on values gets a fresh local of the declaration's `LocalSupply`, so that its locals
+  are unique within the declaration like every other; its variable keeps the domain's thunk, and
+  the local's syntactic type, the domain's term, is built only if it is asked for.
 - An `Instance` is a constant at universe levels as one session sees it: its type, the value
   δ-reduction unfolds it to, and the right-hand sides of its recursor rules, each activated from
   the constant's programs at those levels and evaluated once, when first needed.
@@ -672,7 +675,7 @@ part is visited once.
   `hasFreeVariables` asks whether it has. A `let`-bound variable counts as free.
 - `term`: the term itself, its variables as their locals; a closure's body is read from its code
   with the terms of its captures. Terms are built for error messages, for the inductive module
-  (§7), for the syntactic types of fresh locals, and for the types of λ and `let` (§7).
+  (§7), and for the type or value of a fresh local when a term that mentions it is bound again.
 
 ### 10.2 Evaluation
 
@@ -713,6 +716,15 @@ one slot of one frame, so it is one thunk, evaluated at most once, and making a 
 nothing up. A constant's type, its unfolding and its recursor rules are activated through its
 `Instance` (§17), so that each is evaluated once per session and levels, however often the
 constant occurs.
+
+**Closures from values.** A value is closed over a variable (`Closure.over`) into a closure whose
+code reads the argument where the value reads the variable: entered with an argument, it gives the
+value with the argument for the variable, the parts that mention the variable evaluated again. A
+part mentions the variable when its newest free variable is that variable or a newer one; it
+becomes code that builds it again from its children, and a closure within it keeps its own code,
+its captures made in the new frame. Every other part is captured as it is, evaluated or not. A
+part met more than once is bound once by a share, so closing visits each part that mentions the
+variable once. The types of λ and `let` (§7) are built this way, without reading a value back.
 
 ι follows `inductive_reduce_rec` (§8): when an application of a recursor receives its major
 premise, the major's constructor form is found by K-like reduction, `whnf`, the constructor
@@ -1039,6 +1051,7 @@ table of the session, dropped with it.
 | weak head normal form, unfolding, type (`Value.whnf`, `Value.unfolding`, `Value.tpe`) | lazy fields of the value | — | functions of the value's parts in its session's environment; no mode enters them (§9) |
 | hash, newest free variable, term (`Thunk.hash`, `newestVariable`, `term`; the same of `Value` and `Closure`) | lazy fields | — | functions of the node, or of a closure's code and captures, built from what the children keep |
 | the pairs one identity comparison has passed (§10.4) | one comparison | pair of thunks or of closures, by identity | thunks and closures never change; a pair met again holds, since a failure ends the comparison |
+| the captures, readers and shares of one closing of a value over a variable (§10.2) | one closing | part, by identity | the parts of a value never change, and whether a part mentions the variable is a property of the part |
 | a constant at universe levels (`Instance`: its type, value and recursor rules, lazy fields) | the session (`instances`) | constant and levels | an instance depends only on these and the session's environment; a head is made at each occurrence, so no object of the environment stands for a constant at given levels, and without one owner a constant's value would be evaluated again at every unfolding |
 | proven equalities (`provenEqual`) | the session | unordered pair of terms (`TermPairs`, given as thunks) | an equality depends only on the terms and the session's environment; a pair has no owner object |
 | failed argument comparisons in lazy δ (`unequalArguments`) | the session | unordered pair of terms (`TermPairs`, given as thunks) | only skips repeating a comparison that failed |
@@ -1066,6 +1079,6 @@ evaluation, `whnf` and the types of values do not depend on it.
 | `mdata`, `let` non-dependence | kept in terms | dropped when reading | none for checking |
 | Eager reduction | the flag holds for every comparison made while the type of an `eagerReduce` argument is compared, including those of K-like reduction | only the comparisons of the query itself (§9); reduction compares in standard mode | a K-like reduction inside an eager query does not get eager `Nat` arithmetic; reducts never depend on the mode |
 | Conversion | the structures of two projections enter lazy δ unreduced; a chain of binders ends at the first body that is no binder syntactically; a body that does not depend on its binder is instantiated with a placeholder | values are weak head normal forms with cheap projections, so structures enter lazy δ reduced, and a chain continues through bodies that reduce to binders; every binder is opened with a variable | the same rules apply, to the reduced terms |
-| Types of λ and `let` | the body's type with `cheap_beta_reduce` | the term of the body's type (§7), whose head is in weak head normal form without δ | none for checking; such types are compared only by conversion |
+| Types of λ and `let` | the body's type with `cheap_beta_reduce` | the body's type as a value (§7), whose head is in weak head normal form without δ | none for checking; such types are compared only by conversion |
 | Reduction caches | `whnf_core` and `whnf` results by term, for every input but the trivial ones | evaluation is shared by call-by-need within programs; `whnf` results by term only for cores that take a `Nat` or δ step (§10.3) | none for verdicts |
 | Terms in errors | the terms the reference's checker builds | the terms of values (§10.1): instantiated, with the head reduced where evaluation reduced it | none for verdicts |

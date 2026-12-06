@@ -23,7 +23,7 @@ final class ExprSuite extends FunSuite {
 
   test("locals are equal exactly when their ids are") {
     val x = local("x", nat)
-    assertEquals(x.toExpr, Expr.FVar(x.copy(name = Name.of("renamed"))))
+    assertEquals(x.toExpr, Expr.FVar(Local(x.id, Name.of("renamed"), x.tpe, x.value, x.info)))
     assertNotEquals(x.toExpr, local("x", nat).toExpr)
   }
 
@@ -72,10 +72,10 @@ final class ExprSuite extends FunSuite {
     )
   }
 
-  test("closing let-bound locals produces lets, and unused ones can be dropped") {
+  test("closing let-bound locals produces lets") {
     val x = supply.freshLet(Name.of("x"), nat, natural(1))
     assertEquals(Expr.pis(List(x), x.toExpr), Expr.Let(Name.of("x"), nat, natural(1), Expr.BVar(0)))
-    assertEquals(Expr.bind(List(x), nat, BinderKind.Pi, dropUnusedLets = true), nat)
+    assertEquals(Expr.pis(List(x), nat), Expr.Let(Name.of("x"), nat, natural(1), nat))
   }
 
   test("deeply shared terms are compared and transformed node by node") {

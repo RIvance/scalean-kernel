@@ -204,8 +204,6 @@ enum Expr {
 
   def liftLooseBVars(start: Int, amount: Int): Expr = Binding.shift(this, start, amount)
 
-  def lowerLooseBVars(start: Int, amount: Int): Expr = Binding.shift(this, start, -amount)
-
   def hasLooseBVar(index: Int): Boolean = Binding.hasLooseBVar(this, index)
 
   def instantiateLevelParams(substitution: LevelSubstitution): Expr = Binding.instantiateLevelParams(this, substitution)
@@ -265,25 +263,18 @@ object Expr {
   def references(terms: Iterable[Expr]): Set[Name] = Binding.references(terms)
 
   /** `(x₁ : A₁) → … → body` over the locals; `let`-bound locals become `let`s. */
-  def pis(locals: Seq[Local], body: Expr): Expr = bind(locals, body, BinderKind.Pi, dropUnusedLets = false)
+  def pis(locals: Seq[Local], body: Expr): Expr = bind(locals, body, BinderKind.Pi)
 
   /** `fun (x₁ : A₁) … => body` over the locals; `let`-bound locals become `let`s. */
-  def lambdas(locals: Seq[Local], body: Expr): Expr = bind(locals, body, BinderKind.Lambda, dropUnusedLets = false)
+  def lambdas(locals: Seq[Local], body: Expr): Expr = bind(locals, body, BinderKind.Lambda)
 
-  /**
-   * Abstracts the locals out of `body` and closes it with binders, innermost last. With
-   * `dropUnusedLets`, a `let` whose variable the rest does not use is omitted (the reference's
-   * `mk_pi` with `remove_dead_let`).
-   */
-  def bind(locals: Seq[Local], body: Expr, kind: BinderKind, dropUnusedLets: Boolean): Expr = {
+  /** Abstracts the locals out of `body` and closes it with binders, innermost last. */
+  def bind(locals: Seq[Local], body: Expr, kind: BinderKind): Expr = {
     locals.indices.foldRight(body.abstractOver(locals)) { (position, inner) =>
       val local = locals(position)
       val outer = locals.take(position)
       local.value match {
-        case Some(value) => {
-          if dropUnusedLets && !inner.hasLooseBVar(0) then inner.lowerLooseBVars(1, 1)
-          else Let(local.name, local.tpe.abstractOver(outer), value.abstractOver(outer), inner)
-        }
+        case Some(value) => Let(local.name, local.tpe.abstractOver(outer), value.abstractOver(outer), inner)
         case None => {
           kind match {
             case BinderKind.Pi => Pi(local.name, local.tpe.abstractOver(outer), inner, local.info)

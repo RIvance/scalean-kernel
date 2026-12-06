@@ -77,14 +77,13 @@ trait ValueTyping { self: Session =>
   }
 
   /**
-   * The Π type over `variables`, one or more, of `body`, a type that mentions them: the reference's
-   * `mk_pi`, by reading the body back, abstracting the variables' locals and compiling the result.
-   * The first domain stays the first variable's own thunk.
+   * The Π type over `variables`, outermost first, of `body`, a type that mentions them: the
+   * reference's `mk_pi`, each domain a variable's own type and each codomain closed over its
+   * variable.
    */
   def piOver(variables: Vector[Variable], body: Value): Value = {
-    thunkOf(Expr.pis(variables.map(_.local), body.term)).force match {
-      case Value.Pi(name, _, codomain, info) => Value.Pi(name, variables.head.tpe, codomain, info)
-      case other => other
+    variables.foldRight(body) { (variable, codomain) =>
+      Value.Pi(variable.local.name, variable.tpe, Closure.over(variable, codomain), variable.local.info)
     }
   }
 

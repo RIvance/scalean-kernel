@@ -144,7 +144,7 @@ private[term] object Binding {
     }
   }
 
-  /** Adds `amount`, which may be negative, to the loose bound variables at or above `start`. */
+  /** Adds `amount` to the loose bound variables at or above `start`. */
   def shift(term: Expr, start: Int, amount: Int): Expr = {
     if amount == 0 then term else mapLooseBVars(term, start)((index, _) => Expr.BVar(index + amount))
   }

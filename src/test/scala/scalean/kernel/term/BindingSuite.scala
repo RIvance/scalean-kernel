@@ -32,11 +32,6 @@ final class BindingSuite extends ScalaCheckSuite {
     case _ => mapChildren(term, depth)(lifted(_, start, amount, _))
   }
 
-  private def lowered(term: Expr, start: Int, amount: Int, depth: Int = 0): Expr = term match {
-    case Expr.BVar(index) if index >= start + depth => Expr.BVar(index - amount)
-    case _ => mapChildren(term, depth)(lowered(_, start, amount, _))
-  }
-
   /** Under `depth` binders, `#(depth + i)` becomes `values(i)`, itself shifted under the binders. */
   private def substituted(term: Expr, values: Vector[Expr], depth: Int = 0): Expr = term match {
     case Expr.BVar(index) if index >= depth => {
@@ -121,11 +116,9 @@ final class BindingSuite extends ScalaCheckSuite {
     }
   }
 
-  property("lifting and lowering shift the variables above a start") {
+  property("lifting shifts the variables above a start") {
     Prop.forAll(term, Gen.choose(0, 3), Gen.choose(0, 3)) { (term, start, amount) =>
-      term.liftLooseBVars(start, amount) == lifted(term, start, amount) &&
-      term.lowerLooseBVars(start + amount, amount) == lowered(term, start + amount, amount) &&
-      term.liftLooseBVars(start, amount).lowerLooseBVars(start + amount, amount) == term
+      term.liftLooseBVars(start, amount) == lifted(term, start, amount)
     }
   }
 

@@ -96,7 +96,7 @@ final private[inductive] class NestedRestoration(
     }
     val parameters = binders.map(_.toExpr)
     val restored = body.rewrite((subterm, _) => restoreSubterm(subterm, parameters, renaming))
-    Expr.bind(binders, restored, kind, dropUnusedLets = false)
+    Expr.bind(binders, restored, kind)
   }
 
   /** An auxiliary occurrence, over the block's parameters, moved to the given parameters. */

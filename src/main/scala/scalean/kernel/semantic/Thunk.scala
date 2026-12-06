@@ -193,6 +193,12 @@ final class Closure private[semantic] (val abstraction: Abstraction, val capture
 
 object Closure {
 
+  /**
+   * `body` closed over `variable`: entered with an argument, it gives `body` with the argument for
+   * the variable, the parts that mention the variable evaluated again (`Closing`).
+   */
+  def over(variable: Variable, body: Value): Closure = Closing(variable, Thunk.ready(body))(using body.session).closure
+
   /** The body of `fun x => function x`, the η-expansion of `function`. */
   def etaOf(function: Thunk): Closure = Closure(appliedToArgument, Vector(function))(using function.session)
 

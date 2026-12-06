@@ -273,6 +273,41 @@ final class EvaluationSuite extends FunSuite {
     }
   }
 
+  /** The body of `fun x : ℕ => body x`, opened with a fresh variable of the session. */
+  private def opened(evaluator: Session, body: Expr => Expr)(using Location): (Variable, Value) = {
+    val variable = evaluator.freshVariable(name("x"), evaluator.thunkOf(nat), BinderInfo.Default)
+    evaluator.thunkOf(lambda("x", nat)(body)).force match {
+      case Value.Lambda(_, _, closure, _) => (variable, closure.instance(variable.thunk))
+      case other => fail(s"unexpected value $other")
+    }
+  }
+
+  test("a value closed over a variable gives it back with an argument for the variable") {
+    evaluated { evaluator =>
+      val (variable, value) = opened(evaluator, x => add(x, const("f")(zero)))
+      val closure = Closure.over(variable, value)
+      assertEquals(closure.term, add(Expr.BVar(0), const("f")(zero)))
+      assertEquals(closure.instance(evaluator.thunkOf(natural(3))).term, add(natural(3), const("f")(zero)))
+      // `f 0` does not mention the variable: the closure captures the value's own thunk.
+      val untouched = value match {
+        case Value.Applied(_, arguments) => arguments.last
+        case other => fail(s"unexpected value $other")
+      }
+      assert(closure.captures.exists(_ eq untouched))
+    }
+  }
+
+  test("closing a value over a variable visits each part that mentions it once, however it is shared") {
+    // 2^depth paths, depth parts: closed path by path, this would not end.
+    val depth = 64
+    def dag(base: Expr): Expr = (1 to depth).foldLeft(base)((term, _) => add(term, term))
+    evaluated { evaluator =>
+      val (variable, value) = opened(evaluator, dag)
+      val closure = Closure.over(variable, value)
+      assert(closure.delayInstance(evaluator.thunkOf(zero)).same(evaluator.thunkOf(dag(zero))))
+    }
+  }
+
   test("a thunk drops its frame once its node is made") {
     evaluated { evaluator =>
       val (thunk, frame) = suspended(evaluator)

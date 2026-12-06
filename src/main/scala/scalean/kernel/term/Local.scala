@@ -12,8 +12,22 @@ final case class LocalId(value: Long)
  * A local hypothesis: a free variable with its type and, for a `let`, its value. Locals are
  * created when checking goes under a binder; they are equal iff their ids are, and an id is
  * never reused for a different type or value.
+ *
+ * The type and value are built when first asked for: a local opened on values has them as values,
+ * and needs them as terms only when a term that mentions it is bound or compiled again.
  */
-final case class Local private[term] (id: LocalId, name: Name, tpe: Expr, value: Option[Expr], info: BinderInfo) {
+final class Local private[term] (
+  val id: LocalId,
+  val name: Name,
+  typeTerm: => Expr,
+  valueTerm: => Option[Expr],
+  val info: BinderInfo
+) {
+  lazy val tpe: Expr = typeTerm
+
+  /** The value of a `let`-bound local. */
+  lazy val value: Option[Expr] = valueTerm
+
   def toExpr: Expr = Expr.FVar(this)
 
   /** The type, compiled when a variable of the local is first made from a term that mentions it. */
@@ -28,6 +42,8 @@ final case class Local private[term] (id: LocalId, name: Name, tpe: Expr, value:
   }
 
   override def hashCode: Int = id.hashCode
+
+  override def toString: String = s"$name@${id.value}"
 }
 
 /**
@@ -37,9 +53,11 @@ final case class Local private[term] (id: LocalId, name: Name, tpe: Expr, value:
 final class LocalSupply {
   private var issued: Long = 0
 
-  def fresh(name: Name, tpe: Expr, info: BinderInfo): Local = Local(nextId(), name, tpe, None, info)
+  def fresh(name: Name, tpe: => Expr, info: BinderInfo): Local = Local(nextId(), name, tpe, None, info)
 
-  def freshLet(name: Name, tpe: Expr, value: Expr): Local = Local(nextId(), name, tpe, Some(value), BinderInfo.Default)
+  def freshLet(name: Name, tpe: => Expr, value: => Expr): Local = {
+    Local(nextId(), name, tpe, Some(value), BinderInfo.Default)
+  }
 
   private def nextId(): LocalId = {
     issued += 1
