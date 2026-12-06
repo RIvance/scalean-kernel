@@ -1,5 +1,7 @@
 package scalean.kernel.typing
 
+import munit.{Assertions, Location}
+
 import scalean.kernel.contract.{KernelConfig, KernelError, KernelScope}
 import scalean.kernel.environment.{DefinitionSafety, Environment}
 import scalean.kernel.term.{LocalSupply, Name}
@@ -21,5 +23,15 @@ object TestSession {
     safety: DefinitionSafety = DefinitionSafety.Safe
   )(operation: Session => T): Result[T, KernelError] = {
     KernelScope.run(operation(Session(environment, config, locals, safety, levelParams)))
+  }
+
+  /** What `operation` gives on a session for `environment`, failing the test if the session fails. */
+  def resultOf[T](environment: Environment, locals: LocalSupply = LocalSupply())(operation: Session => T)(using
+    Location
+  ): T = {
+    run(environment, locals)(operation) match {
+      case Result.Ok(result) => result
+      case Result.Err(error) => Assertions.fail(s"the session failed: $error")
+    }
   }
 }

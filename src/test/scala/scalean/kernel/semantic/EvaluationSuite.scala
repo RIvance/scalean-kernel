@@ -55,16 +55,7 @@ final class EvaluationSuite extends FunSuite {
     axiom("packed", wrapped)
   ).foldLeft(environment)(TestKernel.admit)
 
-  private def evaluated[T](operation: Session => T)(using Location): T =
-    evaluatedWith(LocalSupply())(operation)
-
-  /** `operation` in a session whose checker opens binders with locals of `locals`. */
-  private def evaluatedWith[T](locals: LocalSupply)(operation: Session => T)(using Location): T = {
-    TestSession.run(context, locals)(operation) match {
-      case Result.Ok(result) => result
-      case Result.Err(error) => fail(s"evaluation failed: $error")
-    }
-  }
+  private def evaluated[T](operation: Session => T)(using Location): T = TestSession.resultOf(context)(operation)
 
   /** The term `evaluate` gives, read back. */
   private def core(term: Expr)(using Location): Expr = {
@@ -134,10 +125,9 @@ final class EvaluationSuite extends FunSuite {
       )
     }
     val fibonacci = LazyList.iterate((BigInt(1), BigInt(1)))((current, next) => (next, current + next)).map(_._1)
-    TestSession.run(chain.foldLeft(context)(TestKernel.admit))(_.thunkOf(const(names.last)).force.whnf.term) match {
-      case Result.Ok(term) => assertEquals(term, natural(fibonacci(length)))
-      case Result.Err(error) => fail(s"evaluation failed: $error")
-    }
+    val environment = chain.foldLeft(context)(TestKernel.admit)
+    val term = TestSession.resultOf(environment)(_.thunkOf(const(names.last)).force.whnf.term)
+    assertEquals(term, natural(fibonacci(length)))
   }
 
   test("a term built at different places is reduced once per session, so a chain of doublings is linear") {
@@ -159,10 +149,8 @@ final class EvaluationSuite extends FunSuite {
       )
     }
     val environment = (both +: doublings).foldLeft(context)(TestKernel.admit)
-    TestSession.run(environment)(_.thunkOf(const(names.last)(natural(1))).force.whnf.term) match {
-      case Result.Ok(term) => assertEquals(term, natural(BigInt(2).pow(length)))
-      case Result.Err(error) => fail(s"evaluation failed: $error")
-    }
+    val term = TestSession.resultOf(environment)(_.thunkOf(const(names.last)(natural(1))).force.whnf.term)
+    assertEquals(term, natural(BigInt(2).pow(length)))
   }
 
   test("theorems unfold, and opaque constants and axioms do not") {
@@ -251,7 +239,7 @@ final class EvaluationSuite extends FunSuite {
     val supply = LocalSupply()
     val x = supply.fresh(name("x"), nat, BinderInfo.Default)
     val y = supply.freshLet(name("y"), nat, natural(5))
-    evaluatedWith(supply) { evaluator =>
+    TestSession.resultOf(context, supply) { evaluator =>
       val application = evaluator.thunkOf(add(x.toExpr, y.toExpr)).force
       assertEquals(application.term, add(x.toExpr, y.toExpr))
       assertEquals(evaluator.thunkOf(y.toExpr).force.term, natural(5))

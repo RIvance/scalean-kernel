@@ -52,12 +52,7 @@ final class ValueInferenceSuite extends FunSuite {
 
   /** Whether the session finds two closed terms definitionally equal. */
   private def convertible(left: Expr, right: Expr)(using Location): Boolean = {
-    TestSession.run(context)(session =>
-      session.isDefEq(session.thunkOf(left).force, session.thunkOf(right).force)
-    ) match {
-      case Result.Ok(equal) => equal
-      case Result.Err(error) => fail(s"conversion failed: $error")
-    }
+    TestSession.resultOf(context)(session => session.isDefEq(session.thunkOf(left).force, session.thunkOf(right).force))
   }
 
   test("Sort: a sort has the next sort, at declared universe parameters only") {
