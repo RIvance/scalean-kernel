@@ -102,13 +102,13 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   def thunkOf(term: Expr): Thunk = activate(Program.of(term))
 
   /** `code` in `frame`, evaluated when forced: a slot's thunk, or a thunk of its own. */
-  def delay(code: Code, frame: Frame): Thunk = code match {
+  private[semantic] def delay(code: Code, frame: Frame): Thunk = code match {
     case Code.Slot(index) => frame(index)
     case _ => Thunk.Suspended(Suspension.Delayed(code, frame))
   }
 
   /** One level of the term `code` stands for in `frame`: its children are delayed in the frame. */
-  private[kernel] def node(code: Code, frame: Frame): Node = code match {
+  private[semantic] def node(code: Code, frame: Frame): Node = code match {
     case Code.Slot(index) => frame(index).node
     case Code.Application(function, argument) => Node.Application(delay(function, frame), delay(argument, frame))
     case Code.Lambda(name, domain, body, info) => Node.Lambda(name, delay(domain, frame), close(body, frame), info)
@@ -132,7 +132,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   }
 
   /** The value of `code` in `frame`: a slot's thunk forced, or the code's node evaluated. */
-  def valueOf(code: Code, frame: Frame): Value = code match {
+  private[semantic] def valueOf(code: Code, frame: Frame): Value = code match {
     case Code.Slot(index) => frame(index).force
     case Code.Share(value, body) => valueOf(body, frame.bind(delay(value, frame)))
     case _ => evaluate(node(code, frame))
@@ -161,7 +161,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    * The variable of a local met as a leaf: its type and definition are the local's own, compiled
    * once with the local and activated here.
    */
-  def variableOf(local: Local): Variable = {
+  private[semantic] def variableOf(local: Local): Variable = {
     Variable(local, activate(local.typeProgram), local.valueProgram.map(activate))
   }
 
@@ -197,7 +197,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
    * (mk p⃗ f₀ … fₙ₋₁).j ⇝ fⱼ    where mk is a constructor of the projected structure
    */
   /** The projection of a structure, reduced when the structure is a constructor application without δ. */
-  def project(struct: Thunk, structure: Name, field: Int): Value = {
+  private def project(struct: Thunk, structure: Name, field: Int): Value = {
     projectConstructor(struct.force, structure, field) match {
       case Some(value) => value.force
       case None => Value.Applied(Head.Projection(structure, field, struct), Vector.empty)

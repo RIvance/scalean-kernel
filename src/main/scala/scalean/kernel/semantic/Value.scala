@@ -124,7 +124,7 @@ final class Variable private[semantic] (val local: Local, val tpe: Thunk, val de
   lazy val thunk: Thunk = Thunk.Suspended(Suspension.Given(Node.Free(this)))
 
   /** Whether the variable was opened after `other`: locals are numbered in the order they are made. */
-  def isOpenedAfter(other: Variable): Boolean = local.id.value > other.local.id.value
+  private[semantic] def isOpenedAfter(other: Variable): Boolean = local.id.value > other.local.id.value
 
   override def equals(other: Any): Boolean = other match {
     case that: Variable => local == that.local

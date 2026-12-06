@@ -177,7 +177,7 @@ final class Closure private[semantic] (val abstraction: Abstraction, val capture
 ) {
 
   /** The frame of the body, with `argument` for the binder's variable. */
-  def enter(argument: Thunk): Frame = Frame(captures :+ argument)
+  private def enter(argument: Thunk): Frame = Frame(captures :+ argument)
 
   /** The value of the body with `argument` for the binder's variable. */
   def instance(argument: Thunk): Value = session.valueOf(abstraction.body, enter(argument))
@@ -203,10 +203,14 @@ object Closure {
    * `body` closed over `variable`: entered with an argument, it gives `body` with the argument for
    * the variable, the parts that mention the variable evaluated again (`Closing`).
    */
-  def over(variable: Variable, body: Value): Closure = Closing(variable, Thunk.ready(body))(using body.session).closure
+  private[kernel] def over(variable: Variable, body: Value): Closure = {
+    Closing(variable, Thunk.ready(body))(using body.session).closure
+  }
 
   /** The body of `fun x => function x`, the η-expansion of `function`. */
-  def etaOf(function: Thunk): Closure = Closure(appliedToArgument, Vector(function))(using function.session)
+  private[kernel] def etaOf(function: Thunk): Closure = {
+    Closure(appliedToArgument, Vector(function))(using function.session)
+  }
 
   /** `f x` over a frame holding `f`, then `x`. */
   private val appliedToArgument = Abstraction(Vector(Code.Slot(0)), Code.Application(Code.Slot(0), Code.Slot(1)))
