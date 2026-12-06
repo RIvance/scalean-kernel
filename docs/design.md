@@ -175,7 +175,9 @@ enum Literal {
 A literal knows its type (`Nat` or `String`) and its constructor form: `0` is `Nat.zero`,
 `n + 1` is `Nat.succ n`, and a string is `String.ofList [Char.ofNat c₁, …, Char.ofNat cₙ]` over
 its Unicode code points. The constants it stands for are its type and those of its constructor
-forms.
+forms. A number hashes by its length in bits and its lowest 64 bits, as the reference's numbers
+hash by their lowest word: hashing a literal, and so any term or value, costs the same whatever
+the size of its numbers; numbers that agree on that part are told apart by equality.
 
 ### 4.6 Expressions
 

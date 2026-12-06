@@ -1,9 +1,18 @@
 package scalean.kernel.term
 
-/** Literal values of terms: natural numbers and strings. */
+/**
+ * Literal values of terms: natural numbers and strings. A number hashes by a bounded part of it
+ * (`Natural.hash`), as the reference's numbers hash by their lowest word, so that hashing a term
+ * costs the same whatever the size of its literals.
+ */
 enum Literal {
   case NatValue(value: Natural)
   case StringValue(value: String)
+
+  override def hashCode: Int = this match {
+    case NatValue(value) => value.hash
+    case StringValue(value) => value.hashCode
+  }
 
   /** The type of the literal: `Nat` or `String`. */
   def typeName: Name = this match {

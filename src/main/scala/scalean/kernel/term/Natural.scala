@@ -14,14 +14,21 @@ object Natural {
 
   def fromLong(value: Long): Option[Natural] = from(BigInt(value))
 
-  /** A natural number written as decimal digits without a sign. */
-  /** A numeral of ASCII decimal digits. */
+  /** A natural number written as decimal digits without a sign, in ASCII. */
   def fromDecimal(text: String): Option[Natural] = {
     Option.when(text.nonEmpty && text.forall(digit => digit >= '0' && digit <= '9'))(BigInt(text))
   }
 
   extension (number: Natural) {
     def toBigInt: BigInt = number
+
+    /**
+     * A hash of the number's length in bits and its lowest 64 bits: it reads a bounded part of the
+     * number, so it costs one step however large the number is. Numbers that differ only above
+     * their lowest 64 bits and have as many bits collide, and are told apart by equality.
+     */
+    def hash: Int = (number.bitLength, number.toLong).##
+
     def isZero: Boolean = number.signum == 0
     def bitLength: Long = number.bitLength.toLong
     def byteSize: Long = (bitLength + 7) / 8
