@@ -10,7 +10,7 @@ import scalean.kernel.TestKernel
 import scalean.kernel.contract.{KernelConfig, KernelError}
 import scalean.kernel.environment.Environment
 import scalean.kernel.typing.{Session, TestSession}
-import scalean.kernel.term.{BinderInfo, Code, Expr, Level, LocalSupply}
+import scalean.kernel.term.{BinderInfo, Code, Expr, Level, Literal, LocalSupply, Natural}
 import scalean.util.Result
 
 /** Evaluation, weak head normalization and the terms of values, construct by construct. */
@@ -256,6 +256,28 @@ final class EvaluationSuite extends FunSuite {
       assertEquals(thunk.node.term, const("f")(zero))
       assert(released(frame), "the thunk no longer holds its frame")
       assertEquals(thunk.force.term, const("f")(zero))
+    }
+  }
+
+  test("a literal keeps none of the literals below it once its constructor form is evaluated") {
+    evaluated { evaluator =>
+      val literal = Literal.NatValue(Natural.one)
+      val below = predecessor(evaluator, literal)
+      assert(released(below), "the literal below is held only by the constructor form")
+      assertEquals(literal, Literal.NatValue(Natural.one))
+    }
+  }
+
+  /** A weak reference to the literal that the constructor form of `literal` applies `Nat.succ` to. */
+  private def predecessor(evaluator: Session, literal: Literal)(using Location): WeakReference[Literal] = {
+    evaluator.constructorForm(literal) match {
+      case Value.Applied(_, Vector(argument)) => {
+        argument.force match {
+          case Value.Lit(below) => WeakReference(below)
+          case other => fail(s"unexpected predecessor $other")
+        }
+      }
+      case other => fail(s"unexpected constructor form $other")
     }
   }
 

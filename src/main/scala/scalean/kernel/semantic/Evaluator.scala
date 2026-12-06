@@ -197,8 +197,12 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
     Thunk.Suspended(Suspension.Given(Node.Projection(structure, field, struct)))
   }
 
-  /** The constructor form of a literal (`Literal.constructorForm`), evaluated. */
-  def constructorForm(literal: Literal): Value = activate(literal.constructorProgram).force
+  /**
+   * The constructor form of a literal (`Literal.constructorForm`), compiled and evaluated where it is
+   * needed. The literal does not keep it: the form of `n + 1` holds `n`, so a literal counted down
+   * would keep every literal below it.
+   */
+  def constructorForm(literal: Literal): Value = thunkOf(literal.constructorForm).force
 
   /** The field of a constructor application of `structure`; a string literal counts as its constructor form. */
   def projectConstructor(struct: Value, structure: Name, field: Int): Option[Thunk] = {

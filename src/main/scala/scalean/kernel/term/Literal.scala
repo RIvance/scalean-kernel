@@ -49,9 +49,6 @@ enum Literal {
     }
   }
 
-  /** The constructor form, compiled when it is first needed. */
-  lazy val constructorProgram: Program = Program.of(constructorForm)
-
   override def toString: String = this match {
     case NatValue(value) => value.show
     case StringValue(value) => s"\"$value\""

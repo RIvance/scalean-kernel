@@ -294,11 +294,12 @@ and keep it polynomial on a DAG.
 A program holds nothing of a checking session: it is a function of its term, and reading it back
 (`Program.term`) gives that term again, up to alpha-equivalence. Reading is one fold over the code,
 `Program.Reading` over a `TermAlgebra`, which builds the term or only its structural hash; a slot
-is read at the binder depth where it is used, once per depth. The programs of constants, locals
-and literals are lazy fields of them: the type of every constant (`ConstantVal.typeProgram`), the
-value δ-reduction unfolds a definition or theorem to (`Unfolding.program`), the right-hand side of
-each recursor rule (`RecursorRule.program`), the type and value of a local, and the constructor
-form of a literal.
+is read at the binder depth where it is used, once per depth. The programs of constants and locals
+are lazy fields of them: the type of every constant (`ConstantVal.typeProgram`), the value
+δ-reduction unfolds a definition or theorem to (`Unfolding.program`), the right-hand side of each
+recursor rule (`RecursorRule.program`), and the type and value of a local. The constructor form of
+a literal is compiled where it is needed and not kept: the form of `n + 1` holds the literal `n`,
+so a literal that kept its form would keep every literal below it once counted down.
 
 ## 5. Constants and environments (`scalean.kernel.environment`)
 
@@ -1013,7 +1014,7 @@ No table is global, no object is pooled, and no `object` holds mutable state.
 |---|---|---|---|
 | traversal results (§4.6) | one traversal (`NodeMemo`) | node and binder depth | a rewrite of a node depends only on the node and the depth |
 | alpha-equivalence | one comparison (`NodePairMemo`) | pair of nodes | equality of two nodes depends only on the nodes |
-| programs of constants, locals and literals (§4.8) | lazy fields (`ConstantVal.typeProgram`, `Unfolding.program`, `RecursorRule.program`, `Local.typeProgram`, `Local.valueProgram`, `Literal.constructorProgram`) | — | a program is a function of its term, which the owner holds and never changes |
+| programs of constants and locals (§4.8) | lazy fields (`ConstantVal.typeProgram`, `Unfolding.program`, `RecursorRule.program`, `Local.typeProgram`, `Local.valueProgram`) | — | a program is a function of its term, which the owner holds and never changes |
 | meanings and binders of one compilation (§4.8) | one compilation | node and its home (the innermost scope it mentions); binder up to the renumbering of its loose variables, with the scopes they refer to | a subterm's meaning depends only on the node and the scopes its loose variables refer to |
 | equivalence of binder bodies up to loose renaming | one comparison of two binders in one compilation (`NodePairMemo`) | pair of nodes and binder depth | it depends only on the nodes, the depth and the loose variables of the two roots, fixed for the comparison |
 | terms and hashes of slots read back (`Program.Reading`) | one reading of a program or an abstraction | slot's entry and binder depth | a slot's code, frame and depth determine its term |
