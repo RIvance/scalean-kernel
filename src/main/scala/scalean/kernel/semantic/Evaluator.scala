@@ -427,7 +427,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   }
 
   /** The constant `name`, if it is a definition or theorem that unfolds at `levels`. */
-  private def unfoldable(name: Name, levels: List[Level]): Option[ConstantInfo] = {
+  private[kernel] def unfoldable(name: Name, levels: List[Level]): Option[ConstantInfo] = {
     environment.find(name).filter(_.unfolding.exists(_.levelParams.length == levels.length))
   }
 

@@ -232,9 +232,7 @@ trait ValueConversion { self: Session =>
 
   /** The reducibility hints of the constant at the head of a value, if it unfolds at the levels it is given. */
   private def hintsOf(value: Value): Option[ReducibilityHints] = value match {
-    case Value.Applied(Head.Constant(name, levels), _) => {
-      environment.find(name).flatMap(_.unfolding).filter(_.levelParams.length == levels.length).map(_.hints)
-    }
+    case Value.Applied(Head.Constant(name, levels), _) => unfoldable(name, levels).flatMap(_.unfolding).map(_.hints)
     case _ => None
   }
 
