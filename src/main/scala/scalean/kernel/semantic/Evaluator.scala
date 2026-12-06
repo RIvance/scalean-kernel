@@ -108,7 +108,8 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   }
 
   /** One level of the term `code` stands for in `frame`: its children are delayed in the frame. */
-  private[semantic] def node(code: Code, frame: Frame): Node = code match {
+  @tailrec
+  final private[semantic] def node(code: Code, frame: Frame): Node = code match {
     case Code.Slot(index) => frame(index).node
     case Code.Application(function, argument) => Node.Application(delay(function, frame), delay(argument, frame))
     case Code.Lambda(name, domain, body, info) => Node.Lambda(name, delay(domain, frame), close(body, frame), info)
@@ -132,7 +133,8 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
   }
 
   /** The value of `code` in `frame`: a slot's thunk forced, or the code's node evaluated. */
-  private[semantic] def valueOf(code: Code, frame: Frame): Value = code match {
+  @tailrec
+  final private[semantic] def valueOf(code: Code, frame: Frame): Value = code match {
     case Code.Slot(index) => frame(index).force
     case Code.Share(value, body) => valueOf(body, frame.bind(delay(value, frame)))
     case _ => evaluate(node(code, frame))
