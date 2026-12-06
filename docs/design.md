@@ -107,7 +107,9 @@ enum Name {
 }
 ```
 
-Structural equality. Operations: `str`, `num`, `isPrefixOf`, `replacePrefix`, `append`, and
+Structural equality. A name computes its hash once, when it is made, from its prefix's and its
+last segment's, as the reference's names do: names key the environment and every table by
+constant. Operations: `str`, `num`, `isPrefixOf`, `replacePrefix`, `append`, and
 `withIndexSuffix(i)`, the reference's `append_after(i)` (`u` becomes `u_1`).
 
 ### 4.2 Natural numbers

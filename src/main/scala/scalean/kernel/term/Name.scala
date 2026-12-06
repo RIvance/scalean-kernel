@@ -1,10 +1,22 @@
 package scalean.kernel.term
 
-/** Hierarchical Lean names: string and numeric segments appended to a prefix. */
+import scala.util.hashing.MurmurHash3
+
+/**
+ * Hierarchical Lean names: string and numeric segments appended to a prefix.
+ *
+ * A name is a key of the environment and of every table by constant, so it computes its hash once,
+ * when it is made, from its prefix's and its last segment's, as the reference's names do: hashing a
+ * name costs one step rather than one per segment.
+ */
 enum Name {
   case Anonymous
   case Str(prefix: Name, segment: String)
   case Num(prefix: Name, segment: Natural)
+
+  private val hash: Int = MurmurHash3.caseClassHash(this)
+
+  override def hashCode: Int = hash
 
   def str(segment: String): Name = Name.Str(this, segment)
   def num(segment: Natural): Name = Name.Num(this, segment)
