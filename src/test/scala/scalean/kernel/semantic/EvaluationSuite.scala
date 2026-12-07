@@ -11,7 +11,7 @@ import scalean.kernel.TestKernel
 import scalean.kernel.contract.{KernelConfig, KernelError}
 import scalean.kernel.environment.Environment
 import scalean.kernel.typing.{Session, TestSession}
-import scalean.kernel.term.{BinderInfo, Code, Expr, Level, Literal, LocalSupply, Natural}
+import scalean.kernel.term.{BinderInfo, Code, Expr, Level, Literal, Local, LocalSupply, Natural}
 import scalean.util.Result
 
 /** Evaluation, weak head normalization and the terms of values, construct by construct. */
@@ -315,6 +315,26 @@ final class EvaluationSuite extends FunSuite {
       assert(released(below), "the literal below is held only by the constructor form")
       assertEquals(literal, Literal.NatValue(Natural.one))
     }
+  }
+
+  test("the local of a fresh variable holds the terms of its type and definition, not their thunks") {
+    evaluated { evaluator =>
+      val (bound, defined, thunks) = freshLocals(evaluator)
+      assert(released(thunks*), "neither local holds the thunks it was opened on")
+      assertEquals((bound.tpe, bound.value), (nat, None))
+      assertEquals((defined.tpe, defined.value), (nat, Some(natural(2))))
+    }
+  }
+
+  /**
+   * The locals of a fresh variable of type `Nat` and of a fresh variable defined as `2`, with weak
+   * references to the thunks of `Nat` and `2` they were opened on.
+   */
+  private def freshLocals(evaluator: Session): (Local, Local, Seq[WeakReference[Thunk]]) = {
+    val (domain, definition) = (evaluator.thunkOf(nat), evaluator.thunkOf(natural(2)))
+    val bound = evaluator.freshVariable(name("x"), domain, BinderInfo.Default).local
+    val defined = evaluator.definedVariable(name("y"), domain, definition).local
+    (bound, defined, Seq(WeakReference(domain), WeakReference(definition)))
   }
 
   /** A weak reference to the literal that the constructor form of `literal` applies `Nat.succ` to. */

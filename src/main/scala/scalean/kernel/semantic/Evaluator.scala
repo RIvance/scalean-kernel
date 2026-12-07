@@ -169,7 +169,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
 
   /**
    * A variable for a binder opened by inference or conversion: a fresh local of the declaration,
-   * whose syntactic type, the term `tpe` stands for, is built only if it is asked for.
+   * whose syntactic type is the term `tpe` stands for.
    */
   def freshVariable(name: Name, tpe: Thunk, info: BinderInfo): Variable = {
     Variable(locals.fresh(name, tpe.term, info), tpe, None)
@@ -177,7 +177,7 @@ abstract class Evaluator(environment: Environment, config: KernelConfig, locals:
 
   /**
    * A variable for a `let` opened by inference: a fresh `let`-bound local of the declaration, whose
-   * type and value are built likewise.
+   * type and value are the terms `tpe` and `definition` stand for.
    */
   def definedVariable(name: Name, tpe: Thunk, definition: Thunk): Variable = {
     Variable(locals.freshLet(name, tpe.term, definition.term), tpe, Some(definition))

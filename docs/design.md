@@ -201,9 +201,9 @@ instantiating it with a fresh `Local`: a free variable that carries its name, it
 `let`, its value. No separate local context exists, and every open term mentions only locals that
 are unique within the declaration being checked. Locals are equal iff their ids are; ids come from
 a `LocalSupply` that belongs to the admission of one declaration. Every admitted constant is
-closed, so locals never outlive their declaration. A local's type and value are built when first
-asked for: a local opened on values (§10.1) has them as values, and needs them as terms only when
-a term that mentions it is bound or compiled again.
+closed, so locals never outlive their declaration. A local holds its type and value as terms, given
+when it is made: a local opened on values (§10.1) is given their terms, and holds nothing of the
+values.
 
 **Derived properties.** Each node holds as data, computed when it is made from its own fields and
 the properties of its children, in constant time and without recursion:
@@ -665,7 +665,9 @@ final class Instance(constant: ConstantInfo, levels: List[Level])
   variable whose type and definition are the local's own programs, activated in the session. A
   binder opened on values gets a fresh local of the declaration's `LocalSupply`, so that its locals
   are unique within the declaration like every other; its variable keeps the domain's thunk, and
-  the local's syntactic type, the domain's term, is built only if it is asked for.
+  the local's syntactic type is the domain's term (and its value the definition's, for a
+  `let`), built when the local is made. The local holds no value, so the terms that mention it,
+  such as the keys of the conversion's tables (§9), keep none alive.
 - An `Instance` is a constant at universe levels as one session sees it: its type, the value
   δ-reduction unfolds it to, and the right-hand sides of its recursor rules, each activated from
   the constant's programs at those levels and evaluated once, when first needed.
@@ -685,8 +687,8 @@ part is visited once.
   `hasFreeVariables` asks whether it has. A `let`-bound variable counts as free.
 - `term`: the term itself, its variables as their locals; a closure's body is read from its code
   with the terms of its captures. Terms are built for error messages, for the inductive module
-  (§7), for the type or value of a fresh local when a term that mentions it is bound again, and
-  as the keys of the conversion's tables (§9).
+  (§7), for the type and value of a fresh local, when it is made, and as the keys of the
+  conversion's tables (§9).
 
 ### 10.2 Evaluation
 
