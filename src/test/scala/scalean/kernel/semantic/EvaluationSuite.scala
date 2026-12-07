@@ -5,6 +5,7 @@ import java.lang.ref.WeakReference
 import munit.{FunSuite, Location}
 
 import scalean.kernel.Prelude.*
+import scalean.kernel.Reachability.{collect, released}
 import scalean.kernel.TermSyntax.*
 import scalean.kernel.TestKernel
 import scalean.kernel.contract.{KernelConfig, KernelError}
@@ -299,7 +300,7 @@ final class EvaluationSuite extends FunSuite {
   test("a thunk drops its frame once its node is made") {
     evaluated { evaluator =>
       val (thunk, frame) = suspended(evaluator)
-      collectGarbage()
+      collect()
       assert(frame.get ne null, "the frame is held until the node is made")
       assertEquals(thunk.node.term, const("f")(zero))
       assert(released(frame), "the thunk no longer holds its frame")
@@ -335,15 +336,6 @@ final class EvaluationSuite extends FunSuite {
     val frame = Frame(Vector(evaluator.thunkOf(const("f")), evaluator.thunkOf(zero)))
     val thunk = Thunk.Suspended(Suspension.Delayed(Code.Application(Code.Slot(0), Code.Slot(1)), frame))
     (thunk, WeakReference(frame))
-  }
-
-  /** How many collections a test waits for an unreachable object to be collected; one usually suffices. */
-  private val collections = 10
-
-  private def collectGarbage(): Unit = System.gc()
-
-  private def released(reference: WeakReference[?]): Boolean = {
-    Iterator.continually(collectGarbage()).take(collections).exists(_ => reference.get eq null)
   }
 
   test("evaluation failures leave through the kernel scope") {

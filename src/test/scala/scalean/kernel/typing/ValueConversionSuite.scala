@@ -1,8 +1,11 @@
 package scalean.kernel.typing
 
+import java.lang.ref.{Reference, WeakReference}
+
 import munit.{FunSuite, Location}
 
 import scalean.kernel.Prelude.*
+import scalean.kernel.Reachability.released
 import scalean.kernel.TermSyntax.*
 import scalean.kernel.TestKernel
 import scalean.kernel.contract.{KernelConfig, KernelError}
@@ -114,21 +117,40 @@ final class ValueConversionSuite extends FunSuite {
     assertEquals(compared, Result.Ok(true))
   }
 
-  test("a pair of terms is found for any thunks of the same terms, in either order") {
+  test("a pair of terms is found for the terms of any thunks that stand for them, in either order") {
     val found = TestSession.run(context) { session =>
       import session.given
       val pairs = TermPairs()
       val (one, seven) = (session.thunkOf(succ(zero)), session.thunkOf(natural(7)))
-      pairs.add(one, seven)
+      pairs.add(one.term, seven.term)
       // The same terms, as values built from their parts rather than compiled together.
       val builtOne = Thunk.ready(Value.Applied(Head.Constant(name("Nat.succ"), Nil), Vector(session.thunkOf(zero))))
       val builtSeven = Thunk.ready(Value.Lit(seven.term match {
         case Expr.Lit(literal) => literal
         case other => fail(s"7 is compiled to $other")
       }))
-      (pairs.contains(builtSeven, builtOne), pairs.contains(one, one), pairs.contains(seven, seven))
+      (
+        pairs.contains(builtSeven.term, builtOne.term),
+        pairs.contains(one.term, one.term),
+        pairs.contains(seven.term, seven.term)
+      )
     }
     assertEquals(found, Result.Ok((true, false, false)))
+  }
+
+  test("a session remembers proven equalities by term without keeping the values compared") {
+    // Each `swap (n, 0)` unfolds to a pair made for it, compared with `(0, n)` field by field.
+    val count = 32
+    TestSession.resultOf(context) { session =>
+      val compared = (1 to count).flatMap { index =>
+        val left = session.thunkOf(const("swap")(pairOf(natural(index), zero))).force
+        val right = session.thunkOf(pairOf(zero, natural(index))).force
+        assert(session.isDefEq(left, right))
+        Vector(WeakReference(left), WeakReference(right))
+      }
+      assert(released(compared*), "the session keeps no value of a comparison it has finished")
+      Reference.reachabilityFence(session)
+    }
   }
 
   test("quick check: binders are compared binder by binder, ignoring names, at one fresh variable") {

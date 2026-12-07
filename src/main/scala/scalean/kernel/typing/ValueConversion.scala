@@ -34,13 +34,14 @@ trait ValueConversion { self: Session =>
 
   /**
    * Pairs of terms proven equal, and pairs of applications of one definition whose arguments were
-   * found unequal (`TermPairs`), as the reference keys them by its terms. Nothing else owns a pair:
-   * without the second set a comparison that fails is repeated at every level of a recursion that
-   * meets it again. An equality depends only on the terms and the session's environment, so it
-   * holds whenever it was found, for every thunk of the same terms. As in the reference, a pair is
-   * recorded as it was asked, unreduced, and looked up both before and after the sides are reduced.
-   * The second set only skips repeating a comparison that failed, as the reference's failure cache
-   * does.
+   * found unequal (`TermPairs`), keyed by their terms as the reference keys them. Nothing else owns
+   * a pair: without the second set a comparison that fails is repeated at every level of a
+   * recursion that meets it again. An equality depends only on the terms and the session's
+   * environment, so it holds whenever it was found, for every thunk or value of the same terms. As
+   * in the reference, a pair is recorded as it was asked, unreduced, and looked up both before and
+   * after the sides are reduced. The second set only skips repeating a comparison that failed, as
+   * the reference's failure cache does. The sets hold the terms alone, so a comparison that has
+   * ended leaves none of its values reachable through them.
    */
   private val provenEqual = TermPairs()
   private val unequalArguments = TermPairs()
@@ -65,9 +66,9 @@ trait ValueConversion { self: Session =>
 
   /** Definitional equality of two thunks; pairs proven equal other than by syntax are remembered. */
   private def isDefEq(left: Thunk, right: Thunk, mode: ConversionMode): Boolean = {
-    left.same(right) || provenEqual.contains(left, right) || {
+    left.same(right) || provenEqual.contains(left.term, right.term) || {
       val equal = isDefEqValues(left, right, mode)
-      if equal then provenEqual.add(left, right)
+      if equal then provenEqual.add(left.term, right.term)
       equal
     }
   }
@@ -91,7 +92,7 @@ trait ValueConversion { self: Session =>
 
   /** The same terms, earlier proofs, and the cases decided by their shape. */
   private def quickIsDefEq(left: Value, right: Value, mode: ConversionMode): Outcome = {
-    if left.same(right) || provenEqual.contains(Thunk.ready(left), Thunk.ready(right)) then {
+    if left.same(right) || provenEqual.contains(left.term, right.term) then {
       Outcome.Equal
     } else {
       (left, right) match {
@@ -296,13 +297,12 @@ trait ValueConversion { self: Session =>
         Value.Applied(Head.Constant(rightName, rightLevels), rightArguments),
         ReducibilityHints.Regular(_)
       ) if leftName == rightName && leftArguments.nonEmpty && rightArguments.nonEmpty => {
-        val (leftThunk, rightThunk) = (Thunk.ready(left), Thunk.ready(right))
-        !unequalArguments.contains(leftThunk, rightThunk) && {
+        !unequalArguments.contains(left.term, right.term) && {
           val equal =
             levelsEquivalent(leftLevels, rightLevels) &&
             leftArguments.size == rightArguments.size &&
             leftArguments.indices.reverse.forall(index => isDefEq(leftArguments(index), rightArguments(index), mode))
-          if !equal then unequalArguments.add(leftThunk, rightThunk)
+          if !equal then unequalArguments.add(left.term, right.term)
           equal
         }
       }

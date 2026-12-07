@@ -574,12 +574,15 @@ eager `Nat` arithmetic. A K-like reduction whose major premise has a type such a
 eager flag holds for every comparison made during the query, performs it (§18).
 
 **Tables.** Pairs proven equal and failed comparisons of arguments are sets of unordered pairs
-of terms owned by the session (§17), given as thunks (`TermPairs`: a pair is equal to a pair of
-thunks that stand for the same terms by `same`, and hashed by their structural hashes), as the
-reference keys them by its terms. As in the reference, a proven pair is recorded as it was asked,
-unreduced, and looked up both before the sides are forced and in the quick check on their values;
-a failed comparison of arguments is recorded for the two applications compared. An equality
-proven once is found again for every thunk of the same terms, however they were built.
+of terms owned by the session (§17), keyed by the terms themselves as the reference keys them
+(`TermPairs`: a pair of `Expr`s is equal to a pair of alpha-equivalent terms in either order, and
+hashed by their structural hashes). The terms are those of the thunks and values compared
+(`Thunk.term`, `Value.term`, §10.1). As in the reference, a proven pair is recorded as it was
+asked, unreduced, and looked up both before the sides are forced and in the quick check on their
+values; a failed comparison of arguments is recorded for the two applications compared. An
+equality proven once is found again for every thunk or value of the same terms, however they were
+built. The sets hold terms only, so what a comparison evaluated is garbage once nothing that is
+still being computed refers to it.
 
 ## 10. Values (`scalean.kernel.semantic`)
 
@@ -668,8 +671,8 @@ final class Instance(constant: ConstantInfo, levels: List[Level])
   the constant's programs at those levels and evaluated once, when first needed.
 
 Values identify variables by their locals, which are unique within a declaration, rather than by
-de Bruijn levels, so that a value means the same in every scope: a table keyed by a value's
-identity is valid wherever the value occurs.
+de Bruijn levels, so that a value and its term mean the same in every scope: a table keyed by the
+term of a value is valid wherever the value occurs.
 
 **What a thunk or value knows about its term** is computed from its node, out of what its
 children know about theirs, and kept in a lazy field: each costs one level per thunk, and a shared
@@ -682,7 +685,8 @@ part is visited once.
   `hasFreeVariables` asks whether it has. A `let`-bound variable counts as free.
 - `term`: the term itself, its variables as their locals; a closure's body is read from its code
   with the terms of its captures. Terms are built for error messages, for the inductive module
-  (§7), and for the type or value of a fresh local when a term that mentions it is bound again.
+  (§7), for the type or value of a fresh local when a term that mentions it is bound again, and
+  as the keys of the conversion's tables (§9).
 
 ### 10.2 Evaluation
 
@@ -1062,8 +1066,8 @@ table of the session, dropped with it.
 | the pairs one identity comparison has passed (§10.4) | one comparison | pair of thunks or of closures, by identity | thunks and closures never change; a pair met again holds, since a failure ends the comparison |
 | the captures, readers and shares of one closing of a value over a variable (§10.2) | one closing | part, by identity | the parts of a value never change, and whether a part mentions the variable is a property of the part |
 | a constant at universe levels (`Instance`: its type, value and recursor rules, lazy fields) | the session (`instances`) | constant and levels | an instance depends only on these and the session's environment; a head is made at each occurrence, so no object of the environment stands for a constant at given levels, and without one owner a constant's value would be evaluated again at every unfolding |
-| proven equalities (`provenEqual`) | the session | unordered pair of terms (`TermPairs`, given as thunks) | an equality depends only on the terms and the session's environment; a pair has no owner object |
-| failed argument comparisons in lazy δ (`unequalArguments`) | the session | unordered pair of terms (`TermPairs`, given as thunks) | only skips repeating a comparison that failed |
+| proven equalities (`provenEqual`) | the session | unordered pair of terms (`TermPairs`, pairs of `Expr`) | an equality depends only on the terms and the session's environment; a pair has no owner object |
+| failed argument comparisons in lazy δ (`unequalArguments`) | the session | unordered pair of terms (`TermPairs`, pairs of `Expr`) | only skips repeating a comparison that failed |
 | weak head normal forms of cores that take a `Nat` or δ step (`normalForms`, §10.3) | the session | the core's term (`TermKey`: hash, then `same`) | a normal form depends only on the term and the session's environment; equal terms built at different places have no owner object |
 
 A variable is made each time a session meets a local as a leaf of a program; its type and
