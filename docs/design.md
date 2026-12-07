@@ -581,8 +581,7 @@ hashed by their structural hashes). The terms are those of the thunks and values
 asked, unreduced, and looked up both before the sides are forced and in the quick check on their
 values; a failed comparison of arguments is recorded for the two applications compared. An
 equality proven once is found again for every thunk or value of the same terms, however they were
-built. The sets hold terms only, so what a comparison evaluated is garbage once nothing that is
-still being computed refers to it.
+built. The sets hold terms, not the thunks or values compared.
 
 ## 10. Values (`scalean.kernel.semantic`)
 

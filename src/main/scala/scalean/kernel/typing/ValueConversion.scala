@@ -40,8 +40,7 @@ trait ValueConversion { self: Session =>
    * environment, so it holds whenever it was found, for every thunk or value of the same terms. As
    * in the reference, a pair is recorded as it was asked, unreduced, and looked up both before and
    * after the sides are reduced. The second set only skips repeating a comparison that failed, as
-   * the reference's failure cache does. The sets hold the terms alone, so a comparison that has
-   * ended leaves none of its values reachable through them.
+   * the reference's failure cache does. The sets hold terms, not the thunks or values compared.
    */
   private val provenEqual = TermPairs()
   private val unequalArguments = TermPairs()
