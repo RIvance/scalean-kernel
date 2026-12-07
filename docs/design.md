@@ -215,11 +215,7 @@ the properties of its children, in constant time and without recursion:
   after about 2^(b/2) steps; past that point every node collides with an earlier one and equality
   checks walk the chain. 64 bits put that point beyond any term that fits in memory. The hash is
   built node by node by `StructuralHash`, so that whatever stands for a term in another
-  representation (a program, a thunk, a value) can hash as that term;
-- `shapeHash`, the same hash with every bound variable counted alike, consistent with the
-  compiler's equivalence of binders (§4.8): alpha-equivalence up to an order-preserving
-  renumbering of the loose bound variables, under which a term and the same term under more
-  binders are equivalent.
+  representation (a program, a thunk, a value) can hash as that term.
 
 **Equality is alpha-equivalence**: structure with binder names and binder information ignored, as
 in Lean's `Expr.eqv`. One comparison decides each pair of nodes once.
@@ -287,15 +283,20 @@ so a program is activated at other levels by instantiating its leaves alone.
 - **Meanings.** Subterms are grouped by what they mean, not by the objects that hold them: a
   subterm's meaning is its constructor over the meanings of its children, a bound variable meaning
   the binder it refers to. Binders are equivalent up to an order-preserving renumbering of their
-  loose bound variables (`shapeHash` and a comparison of the two bodies decide it), together with
-  the binders those variables refer to, so the same binder under more binders, at other indices,
-  is compiled once.
+  loose bound variables, together with the binders those variables refer to, so the same binder
+  under more binders, at other indices, is compiled once. A hash of each binder's shape, in which
+  every bound variable counts alike, and a comparison of the two bodies decide it.
 
 Slots are counted within one frame, so code means the same wherever it occurs. A compilation's
-tables (the loose bound variables of its open nodes, meanings by node and scope, binders by key,
-the comparisons of binder bodies) belong to it and keep it polynomial on a DAG. Terms keep only the
-range of their loose bound variables: which of them occur is needed by the compiler alone, and is
-found once per node it compiles.
+tables (the outlines of its open nodes, meanings by node and scope, binders by key, the
+comparisons of binder bodies) belong to it and keep it polynomial on a DAG. An open node's outline
+is what the compiler alone reads of it: which loose bound variables occur, and a hash of its shape
+in which every bound variable counts alike. It is found once per node the compiler visits; terms
+keep only the range of their loose bound variables. A closed node's shape is its structural hash,
+so it needs no outline. Binders the comparison finds equivalent have equal shapes: it compares
+subterms that mention no variable bound outside the two binders by alpha-equivalence, which
+preserves both hashes, and any other pair it finds equivalent mentions such a variable on both
+sides, so both are open and their shapes combine alike.
 
 A program holds nothing of a checking session: it is a function of its term, and reading it back
 (`Program.term`) gives that term again, up to alpha-equivalence. Reading is one fold over the code,
@@ -1045,7 +1046,7 @@ No table is global, no object is pooled, and no `object` holds mutable state.
 | traversal results (§4.6) | one traversal (`NodeMemo`) | node and binder depth | a rewrite of a node depends only on the node and the depth |
 | alpha-equivalence | one comparison (`NodePairMemo`) | pair of nodes | equality of two nodes depends only on the nodes |
 | programs of constants and locals (§4.8) | lazy fields (`ConstantVal.typeProgram`, `Unfolding.program`, `RecursorRule.program`, `Local.typeProgram`, `Local.valueProgram`) | — | a program is a function of its term, which the owner holds and never changes |
-| loose bound variables of open nodes (§4.8) | one compilation | node, by identity | they are a function of the node alone |
+| outlines of open nodes: loose bound variables and shape hash (§4.8) | one compilation | node, by identity | they are a function of the node alone |
 | meanings and binders of one compilation (§4.8) | one compilation | node and its home (the innermost scope it mentions); binder up to the renumbering of its loose variables, with the scopes they refer to | a subterm's meaning depends only on the node and the scopes its loose variables refer to |
 | equivalence of binder bodies up to loose renaming | one comparison of two binders in one compilation (`NodePairMemo`) | pair of nodes and binder depth | it depends only on the nodes, the depth and the loose variables of the two roots, fixed for the comparison |
 | terms and hashes of slots read back (`Program.Reading`) | one reading of a program or an abstraction | code, frame, and depth from the start of the frame's code | a frame's entries are relative to the start of its code, so the code, the frame and that depth determine the term |

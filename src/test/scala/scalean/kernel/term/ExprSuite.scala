@@ -38,7 +38,6 @@ final class ExprSuite extends FunSuite {
     val open = spine(Expr.BVar(0))
     assertEquals((open.looseBVarRange, open.hasFreeVariables), (1, false))
     assertEquals(open.hashCode, spine(Expr.BVar(0)).hashCode)
-    assertEquals(open.shapeHash, spine(Expr.BVar(1)).shapeHash)
     assertNotEquals(open.structuralHash, spine(Expr.BVar(1)).structuralHash)
   }
 

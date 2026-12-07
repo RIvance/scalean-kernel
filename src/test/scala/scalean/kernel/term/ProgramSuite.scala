@@ -280,6 +280,15 @@ final class ProgramSuite extends ScalaCheckSuite {
     assertEquals(abstractions(program.body).size, 1)
   }
 
+  test("a binder and its copy under one more binder, its loose variable renumbered, are compiled once") {
+    // fun z => f (fun x => g z) (fun w => fun x => g z): the copy reads `z` as #2 where the first reads #1
+    val first = lambda(apply(g, Expr.BVar(1)))
+    val copy = lambda(lambda(apply(g, Expr.BVar(2))))
+    val program = Program.of(lambda(apply(f, first, copy)))
+    // `fun z`, `fun w` and one `fun x`
+    assertEquals(abstractions(program.body).size, 3)
+  }
+
   test("a term with exponentially many paths compiles to code linear in its nodes") {
     // s₀ = x, sᵢ₊₁ = f sᵢ sᵢ: 2^depth paths through `depth` distinct applications
     val depth = 40

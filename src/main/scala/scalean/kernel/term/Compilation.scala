@@ -30,7 +30,7 @@ import scalean.util.{IdentityKey, Memo}
  * polynomial: without them a term that shares subterms would be compiled once per path.
  */
 final private[term] class Compilation(term: Expr) {
-  import Compilation.{BinderKey, Frame, Meaning, rootScope}
+  import Compilation.{BinderKey, Frame, Meaning, Outline, rootScope}
 
   // Step 1: meanings
 
@@ -43,10 +43,10 @@ final private[term] class Compilation(term: Expr) {
   private val visited = Memo[(IdentityKey[Expr], Int), Int]()
 
   /**
-   * The loose bound variables of each open node visited, counted outside it: a function of the
-   * node alone. A node's home is the scope of the smallest, and a binder's key lists them all.
+   * The outline of each open node visited: a function of the node alone. A node's home is the
+   * scope of its smallest loose variable, and a binder's key holds its outline.
    */
-  private val looseVariables = Memo[IdentityKey[Expr], BitSet]()
+  private val outlines = Memo[IdentityKey[Expr], Outline]()
 
   /** The scopes opened so far; the root is scope 0. */
   private var scopeCount = 1
@@ -55,7 +55,7 @@ final private[term] class Compilation(term: Expr) {
 
   /** The meaning of `node` under the binders of `path`, whose scopes are listed outermost first. */
   private def meaningOf(node: Expr, path: Vector[Int]): Int = {
-    val home = if node.hasLooseBVars then scopeOf(looseVariablesOf(node).head, path) else rootScope
+    val home = if node.hasLooseBVars then scopeOf(outlineOf(node).loose.head, path) else rootScope
     visited((IdentityKey(node), home))(describe(node, path, home))
   }
 
@@ -90,8 +90,8 @@ final private[term] class Compilation(term: Expr) {
 
   /** The meaning of a binder: the one met before that means the same, or a new one with a new scope. */
   private def binder(node: Expr, path: Vector[Int], home: Int)(meaning: (Int, Vector[Int]) => Meaning): Int = {
-    val loose = looseVariablesOf(node).toVector
-    binders(BinderKey(node, loose, loose.map(scopeOf(_, path)))) {
+    val outline = outlineOf(node)
+    binders(BinderKey(node, outline, outline.loose.toVector.map(scopeOf(_, path)))) {
       val scope = scopeCount
       scopeCount += 1
       add(meaning(scope, path :+ scope), home)
@@ -100,27 +100,22 @@ final private[term] class Compilation(term: Expr) {
 
   private def scopeOf(index: Int, path: Vector[Int]): Int = path(path.size - 1 - index)
 
-  private def looseVariablesOf(node: Expr): BitSet = {
-    if !node.hasLooseBVars then BitSet.empty
+  private def outlineOf(node: Expr): Outline = {
+    if !node.hasLooseBVars then Outline.closed(node)
     else {
-      looseVariables(IdentityKey(node)) {
+      outlines(IdentityKey(node)) {
         node match {
-          case Expr.BVar(index) => BitSet(index)
-          case Expr.App(function, argument) => looseVariablesOf(function) | looseVariablesOf(argument)
-          case Expr.Lambda(_, domain, body, _) => looseVariablesOf(domain) | outside(looseVariablesOf(body))
-          case Expr.Pi(_, domain, body, _) => looseVariablesOf(domain) | outside(looseVariablesOf(body))
-          case Expr.Let(_, tpe, value, body) => {
-            looseVariablesOf(tpe) | looseVariablesOf(value) | outside(looseVariablesOf(body))
-          }
-          case Expr.Projection(_, _, struct) => looseVariablesOf(struct)
-          case Expr.FVar(_) | Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => BitSet.empty
+          case Expr.BVar(index) => Outline.variable(index)
+          case Expr.App(function, argument) => Outline.application(outlineOf(function), outlineOf(argument))
+          case Expr.Lambda(_, domain, body, _) => Outline.lambda(outlineOf(domain), outlineOf(body))
+          case Expr.Pi(_, domain, body, _) => Outline.pi(outlineOf(domain), outlineOf(body))
+          case Expr.Let(_, tpe, value, body) => Outline.let(outlineOf(tpe), outlineOf(value), outlineOf(body))
+          case Expr.Projection(structure, field, struct) => Outline.projection(structure, field, outlineOf(struct))
+          case Expr.FVar(_) | Expr.Sort(_) | Expr.Const(_, _) | Expr.Lit(_) => Outline.closed(node)
         }
       }
     }
   }
-
-  /** The loose variables of a binder's body, counted outside the binder. */
-  private def outside(body: BitSet): BitSet = (body - 0).map(_ - 1)
 
   private def intern(meaning: Meaning, home: Int): Int = interned(meaning)(add(meaning, home))
 
@@ -287,23 +282,64 @@ private object Compilation {
   }
 
   /**
-   * A binder up to an order-preserving renumbering of its loose variables (`loose`, in increasing
-   * order), with the scopes they refer to (`outer`), in the same order: two binders with equal keys
-   * mean the same. The `k`-th smallest loose index of one binder stands for the `k`-th smallest of
-   * the other, so a binder and the same binder under more binders, its loose indices shifted, are
-   * equal keys when their loose variables refer to the same scopes.
+   * What the compilation reads of a node besides its meaning: its loose bound variables, counted
+   * outside it, and its shape, a hash in which every bound variable counts alike.
+   *
+   * A closed node's shape is its structural hash, and an open node's combines the shapes of its
+   * children. Binders that `Renaming` finds the same therefore have equal shapes: it compares nodes
+   * that mention no variable bound outside the two binders by alpha-equivalence, which preserves
+   * both hashes, and any other pair it finds the same mentions such a variable on both sides, so
+   * both nodes are open and their shapes combine alike.
    */
-  final class BinderKey(val binder: Expr, val loose: Vector[Int], val outer: Vector[Int]) {
+  final case class Outline(loose: BitSet, shape: Long)
+
+  object Outline {
+    def closed(node: Expr): Outline = Outline(BitSet.empty, node.structuralHash)
+
+    def variable(index: Int): Outline = Outline(BitSet(index), StructuralHash.boundVariable(0))
+
+    def application(function: Outline, argument: Outline): Outline = {
+      Outline(function.loose | argument.loose, StructuralHash.application(function.shape, argument.shape))
+    }
+
+    def lambda(domain: Outline, body: Outline): Outline = {
+      Outline(domain.loose | outside(body), StructuralHash.lambda(domain.shape, body.shape))
+    }
+
+    def pi(domain: Outline, body: Outline): Outline = {
+      Outline(domain.loose | outside(body), StructuralHash.pi(domain.shape, body.shape))
+    }
+
+    def let(tpe: Outline, value: Outline, body: Outline): Outline = {
+      Outline(tpe.loose | value.loose | outside(body), StructuralHash.let(tpe.shape, value.shape, body.shape))
+    }
+
+    def projection(structure: Name, field: Int, struct: Outline): Outline = {
+      Outline(struct.loose, StructuralHash.projection(structure, field, struct.shape))
+    }
+
+    /** The loose variables of a binder's body, counted outside the binder. */
+    private def outside(body: Outline): BitSet = (body.loose - 0).map(_ - 1)
+  }
+
+  /**
+   * A binder up to an order-preserving renumbering of its loose variables (those of its outline, in
+   * increasing order), with the scopes they refer to (`outer`), in the same order: two binders with
+   * equal keys mean the same. The `k`-th smallest loose index of one binder stands for the `k`-th
+   * smallest of the other, so a binder and the same binder under more binders, its loose indices
+   * shifted, are equal keys when their loose variables refer to the same scopes.
+   */
+  final class BinderKey(val binder: Expr, val outline: Outline, val outer: Vector[Int]) {
     override def equals(other: Any): Boolean = other match {
       case that: BinderKey => {
         outer == that.outer && (
-          (binder eq that.binder) || (binder.shapeHash == that.binder.shapeHash && Renaming(this, that).same)
+          (binder eq that.binder) || (outline.shape == that.outline.shape && Renaming(this, that).same)
         )
       }
       case _ => false
     }
 
-    override def hashCode: Int = (binder.shapeHash, outer).##
+    override def hashCode: Int = (outline.shape, outer).##
   }
 
   /**
@@ -312,8 +348,8 @@ private object Compilation {
    * are compared once per pair rather than once per path.
    */
   final private class Renaming(leftKey: BinderKey, rightKey: BinderKey) {
-    private val leftRanks = leftKey.loose.zipWithIndex.toMap
-    private val rightRanks = rightKey.loose.zipWithIndex.toMap
+    private val leftRanks = leftKey.outline.loose.toVector.zipWithIndex.toMap
+    private val rightRanks = rightKey.outline.loose.toVector.zipWithIndex.toMap
     private val decided = NodePairMemo[Boolean]()
 
     def same: Boolean = same(leftKey.binder, rightKey.binder, 0)

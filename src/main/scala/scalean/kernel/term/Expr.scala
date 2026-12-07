@@ -98,22 +98,6 @@ enum Expr {
     }
   }
 
-  /**
-   * A hash of the term's structure in which every bound variable counts alike, so that terms that
-   * differ only in the numbering of their bound variables hash alike (the compiler's binder keys).
-   */
-  val shapeHash: Long = this match {
-    case BVar(_) => StructuralHash.boundVariable(0)
-    case FVar(_) | Sort(_) | Const(_, _) | Lit(_) => structuralHash
-    case App(function, argument) => StructuralHash.application(function.shapeHash, argument.shapeHash)
-    case Lambda(_, domain, body, _) => StructuralHash.lambda(domain.shapeHash, body.shapeHash)
-    case Pi(_, domain, body, _) => StructuralHash.pi(domain.shapeHash, body.shapeHash)
-    case Let(_, tpe, value, body) => StructuralHash.let(tpe.shapeHash, value.shapeHash, body.shapeHash)
-    case Projection(structureName, fieldIndex, struct) => {
-      StructuralHash.projection(structureName, fieldIndex, struct.shapeHash)
-    }
-  }
-
   override def hashCode: Int = java.lang.Long.hashCode(structuralHash)
 
   override def equals(other: Any): Boolean = other match {
